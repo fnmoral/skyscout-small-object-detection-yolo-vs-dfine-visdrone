@@ -260,6 +260,7 @@ flowchart LR
 - Per model: `results/<model>/test/report.md`, per-class table, confusion matrix, train and eval time
 - All models together: `results/comparison.md` (scores and a computation cost table) and the plots
 - D-FINE val mAP is measured after every epoch, like YOLO, so both learning curves can be compared
+- Training progress: per-epoch tables in `results/epochs/`, plus val mAP by epoch, training hours (cooldown breaks left out) and estimated training compute (3 x forward FLOPs per training image)
 - FLOPs: 2 x the multiply-adds of all conv and linear layers for one 640 x 640 image (Ultralytics for YOLO, a layer count in one forward pass for D-FINE)
 
 #### Results (first full run)
