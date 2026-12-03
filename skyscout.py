@@ -95,6 +95,8 @@ def reload_config():
     return CFG
 
 
+# Small helpers: time, paths, json files, log, seeds
+
 def now():
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
@@ -162,6 +164,8 @@ def seed_everything(seed=None):
     return seed
 
 
+# Devices
+
 def torch_device():
     try:
         import torch
@@ -174,7 +178,6 @@ def torch_device():
 
 
 _GPU = []
-
 
 def gpu_name():
     '''GPU model, read from nvidia-smi so no framework has to start CUDA just to ask.'''
@@ -226,6 +229,15 @@ def fit_verbose():
     return 1 if ('ipykernel' in sys.modules or sys.stdout.isatty()) else 2
 
 
+def gpu_temp():
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'],
+                             capture_output=True, text=True, timeout=20)
+        return float(out.stdout.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
 # Progress tracking: one small json per step, so folders from different machines merge cleanly
 
 def step_status(name):
@@ -238,7 +250,6 @@ def is_done(name):
 
 # Steps running in this process: name -> (session start, seconds from earlier sessions)
 _ACTIVE = {}
-
 
 def step_elapsed(name):
     '''Wall time of a step summed over all sessions (time after the last heartbeat of a killed session is lost).'''
@@ -279,23 +290,10 @@ def progress(name, **info):
         mark(name, 'running', quiet=True, **info)
 
 
-def gpu_temp():
-    try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'],
-                             capture_output=True, text=True, timeout=20)
-        return float(out.stdout.split()[0])
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
-
-
 _COOL = {}
 
-
 def cool_down(step=None):
-    '''Break between epochs so the machine can cool down (profile cooldown in config.yaml).
-
-    Called after the epoch checkpoint is saved. Break time is not counted as training time.
-    '''
+    '''Cooling break at an epoch end, after the checkpoint is saved (profile cooldown). Not counted as train time.'''
     cd = PROF.get('cooldown') or {}
     if not cd:
         return
@@ -352,6 +350,8 @@ def run_step(name, fn, *args, redo=False, **kwargs):
         free_gpu()
 
 
+# Experiment settings from config.yaml
+
 def experiment(name):
     if name not in CFG['experiments']:
         raise KeyError(f'Unknown experiment {name}, check config.yaml')
@@ -360,44 +360,6 @@ def experiment(name):
 
 def allowed_here(e):
     return PROFILE in e.get('run_on', list(CFG['profiles']))
-
-
-def model_path(name):
-    ext = '.pt' if experiment(name)['family'] == 'yolo' else '.weights.h5'
-    return MODELS / f'{name}{ext}'
-
-
-def eval_dir(name, split, sahi=False):
-    return RESULTS / name / (f'{split}_sahi' if sahi else split)
-
-
-def metrics_for(name, split, sahi=False):
-    return read_json(eval_dir(name, split, sahi) / 'metrics.json')
-
-
-def best_dfine():
-    '''Name of the D-FINE setup with the best val mAP50-95, or None if any is missing.'''
-    split = CFG['evaluation']['select_split']
-    scores = {n: (metrics_for(n, split) or {}).get('map50_95') for n in CFG['dfine_setup_compare']}
-    if any(v is None for v in scores.values()):
-        return None
-    return max(scores, key=scores.get)
-
-
-def resolve_name(name):
-    return best_dfine() if name == 'best' else name
-
-
-def best_conf(name, split=None):
-    '''Confidence with the best mean F1 on the report split (score scales differ between models), else the demo default.'''
-    m = metrics_for(name, split or CFG['evaluation']['report_split']) if name else None
-    return round(m['best_conf'], 2) if m and m.get('best_conf') else CFG['demo']['conf']
-
-
-def warm_start(name):
-    '''Experiment whose fine-tuned weights this one continues from (init_from), or None.'''
-    init = CFG['experiments'][name].get('init_from')
-    return resolve_name(init) if init else None
 
 
 def resolve_setup(e):
@@ -432,6 +394,44 @@ def save_run_config(name, params):
     d['config'] = CFG['experiments'][name]
     d['sessions'].append(environment())
     write_json(path, d)
+
+
+def model_path(name):
+    ext = '.pt' if experiment(name)['family'] == 'yolo' else '.weights.h5'
+    return MODELS / f'{name}{ext}'
+
+
+def eval_dir(name, split, sahi=False):
+    return RESULTS / name / (f'{split}_sahi' if sahi else split)
+
+
+def metrics_for(name, split, sahi=False):
+    return read_json(eval_dir(name, split, sahi) / 'metrics.json')
+
+
+def best_dfine():
+    '''Name of the D-FINE setup with the best val mAP50-95, or None if any is missing.'''
+    split = CFG['evaluation']['select_split']
+    scores = {n: (metrics_for(n, split) or {}).get('map50_95') for n in CFG['dfine_setup_compare']}
+    if any(v is None for v in scores.values()):
+        return None
+    return max(scores, key=scores.get)
+
+
+def resolve_name(name):
+    return best_dfine() if name == 'best' else name
+
+
+def warm_start(name):
+    '''Experiment whose fine-tuned weights this one continues from (init_from), or None.'''
+    init = CFG['experiments'][name].get('init_from')
+    return resolve_name(init) if init else None
+
+
+def best_conf(name, split=None):
+    '''Confidence with the best mean F1 on the report split (score scales differ between models), else the demo default.'''
+    m = metrics_for(name, split or CFG['evaluation']['report_split']) if name else None
+    return round(m['best_conf'], 2) if m and m.get('best_conf') else CFG['demo']['conf']
 
 
 # Status file for humans (and for picking up work on another machine)
@@ -577,7 +577,6 @@ def data_yaml():
 
 
 _COCO = {}
-
 
 def load_coco(split):
     if split not in _COCO:
@@ -770,7 +769,6 @@ class YoloRunner:
 
 _TF = {}
 
-
 def setup_tf():
     # torchvision must load before TF: the other order crashes on two LLVM copies when YOLO or SAHI NMS runs later
     if 'tensorflow' not in sys.modules:
@@ -808,11 +806,8 @@ def dfine_classes():
         return cols, ok
 
     class SkyDFine(keras_hub.models.DFineObjectDetector):
-        '''D-FINE with a loss that handles a different number of boxes per image.
-
-        The stock KerasHub loss counts padded boxes as real objects and looks up matched targets
-        without the per-image offset, which breaks batches of drone images. Labels of -1 mark padding.
-        '''
+        '''D-FINE with a loss for a different number of boxes per image (labels of -1 are padding).
+        The stock loss counts padding as objects and mixes up targets between images in a batch.'''
 
         def compute_loss(self, x=None, y=None, y_pred=None, sample_weight=None, **kwargs):
             if 'dn_num_group' in y_pred:
@@ -908,11 +903,8 @@ def dfine_converter():
 
 
 def build_dfine(imgsz, pretrained=True):
-    '''D-FINE for 10 classes at imgsz. Pretrained weights are copied over by shape.
-
-    from_preset(num_classes=10) rebuilds the backbone from its config and silently drops the
-    pretrained weights, so the copy is done here instead. Only the class heads stay random.
-    '''
+    '''D-FINE for 10 classes at imgsz. Pretrained weights are copied by shape, only the class heads stay random.
+    (from_preset(num_classes=10) would drop the pretrained weights.)'''
     SkyDFine, _ = dfine_classes()
     import keras_hub
     src = keras_hub.models.DFineBackbone.from_preset(CFG['dfine']['preset'], load_weights=pretrained)
@@ -1163,8 +1155,8 @@ class DFineRunner:
         return int(self.det.count_params())
 
     def gflops(self):
-        '''2 x multiply-adds of every conv and dense layer in one eager forward pass (same rule as Ultralytics/thop).
-        The TF profiler is not used: it skips matmuls and its conv count changes from trace to trace.'''
+        '''2 x multiply-adds of all conv and dense layers in one forward pass, like Ultralytics.
+        Not the TF profiler: it skips matmuls and changes between traces.'''
         import keras
         macs = [0]
 
@@ -1204,6 +1196,8 @@ class DFineRunner:
                 cls.call = call
 
 
+# Training entry points for both families
+
 def train(name, redo=False):
     fam = experiment(name)['family']
     return train_yolo(name, redo) if fam == 'yolo' else train_dfine(name, redo)
@@ -1232,7 +1226,6 @@ def time_epoch(name, redo=False):
 # Evaluation (same code for every model)
 
 _RUNNERS = {}
-
 
 def load_runner(name):
     if name not in _RUNNERS:
@@ -1529,7 +1522,41 @@ def write_eval_report(m, out_dir):
         wr.writerows(m['per_class'])
 
 
-# Plots and the final report
+def benchmark_latency(redo=False):
+    '''Re-time every saved model on this machine so all speeds in the report come from one GPU.'''
+    ev = CFG['evaluation']
+    path = RESULTS / 'latency.json'
+    table = read_json(path, {})
+    split = ev['report_split']
+    coco = load_coco(split)
+    files = [split_dir(split) / 'images' / im['file_name'] for im in coco['images'][:ev['warmup'] + ev['latency_images']]]
+    sahi_names = set(map(resolve_name, CFG['sahi']['experiments']))
+    for name in CFG['experiments']:
+        if not model_path(name).exists():
+            continue
+        for sahi in (False, True) if name in sahi_names else (False,):
+            key = name + ('+sahi' if sahi else '')
+            dev = device_name(experiment(name)['family'])
+            if key in table and table[key]['gpu'] == dev and not redo:
+                continue
+            runner, times = load_runner(name), []
+            print(f'Timing {key} on {len(files) - ev["warmup"]} images')
+            for i, p in enumerate(files):
+                img = read_rgb(p)
+                t0 = time.perf_counter()
+                _, t = sahi_predict(runner, img, ev['conf']) if sahi else runner.predict([img], ev['conf'])
+                if i >= ev['warmup']:
+                    times.append({**t, 'total': (time.perf_counter() - t0) * 1e3})
+            table[key] = {'gpu': dev, 'profile': PROFILE, 'measured': now(), 'n_images': len(times),
+                          'latency_ms': {k: float(np.mean([t.get(k, 0.0) for t in times])) for k in ('preprocess', 'inference', 'postprocess', 'total')}}
+            write_json(path, table)
+        _RUNNERS.pop(name, None)
+        free_gpu()
+    log(f'latency table: {len(table)} entries in {rel(path)}')
+    return table
+
+
+# Plots and the final report (in the order the report shows them)
 
 def _plt():
     import matplotlib
@@ -1590,101 +1617,92 @@ def _bar(ax, labels, values, color, fmt='{:.1f}'):
     return bars
 
 
-def benchmark_latency(redo=False):
-    '''Re-time every saved model on this machine so all speeds in the report come from one GPU.'''
-    ev = CFG['evaluation']
-    path = RESULTS / 'latency.json'
-    table = read_json(path, {})
-    split = ev['report_split']
-    coco = load_coco(split)
-    files = [split_dir(split) / 'images' / im['file_name'] for im in coco['images'][:ev['warmup'] + ev['latency_images']]]
-    sahi_names = set(map(resolve_name, CFG['sahi']['experiments']))
-    for name in CFG['experiments']:
-        if not model_path(name).exists():
-            continue
-        for sahi in (False, True) if name in sahi_names else (False,):
-            key = name + ('+sahi' if sahi else '')
-            dev = device_name(experiment(name)['family'])
-            if key in table and table[key]['gpu'] == dev and not redo:
-                continue
-            runner, times = load_runner(name), []
-            print(f'Timing {key} on {len(files) - ev["warmup"]} images')
-            for i, p in enumerate(files):
-                img = read_rgb(p)
-                t0 = time.perf_counter()
-                _, t = sahi_predict(runner, img, ev['conf']) if sahi else runner.predict([img], ev['conf'])
-                if i >= ev['warmup']:
-                    times.append({**t, 'total': (time.perf_counter() - t0) * 1e3})
-            table[key] = {'gpu': dev, 'profile': PROFILE, 'measured': now(), 'n_images': len(times),
-                          'latency_ms': {k: float(np.mean([t.get(k, 0.0) for t in times])) for k in ('preprocess', 'inference', 'postprocess', 'total')}}
-            write_json(path, table)
-        _RUNNERS.pop(name, None)
-        free_gpu()
-    log(f'latency table: {len(table)} entries in {rel(path)}')
-    return table
-
-
-def make_report():
-    '''Comparison table and plots from every saved metrics.json. Safe to run at any time.'''
-    plt = _plt()
-    split = CFG['evaluation']['report_split']
-    lat = read_json(RESULTS / 'latency.json', {})
-    rows = []
-    for name in CFG['experiments']:
-        for sahi in (False, True):
-            m = metrics_for(name, split, sahi)
-            if m:
-                # Prefer latency re-measured on one shared GPU (python skyscout.py latency)
-                entry = lat.get(name + ('+sahi' if sahi else ''))
-                if entry:
-                    m['latency_ms'], m['gpu'] = entry['latency_ms'], entry['gpu']
-                # A warm-started run also owns the epochs and train time of the run it continued from
-                base = metrics_for(warm_start(name), split) if warm_start(name) else None
-                if base:
-                    m['train_seconds'] = (m.get('train_seconds') or 0) + (base.get('train_seconds') or 0)
-                    m['epochs_trained'] = f'{base.get("epochs_trained")}+{m.get("epochs_trained")}'
-                rows.append(m)
-    if not rows:
-        print('No evaluated models yet. Recommended: run an experiment first')
-        return None
-    head = ['Model', 'Setup', 'Input', 'mAP@50', 'mAP@50-95', 'APs', 'Precision', 'Recall', 'F1',
-            'Params (M)', 'GFLOPs', 'Latency (ms)', 'NMS/post (ms)', 'Epochs', 'Train time (h)', 'Train GPU']
-    table = []
-    # same order everywhere: experiments as listed in config.yaml (YOLO11s, YOLO26s, D-FINE ...), SAHI right after its model
-    order = list(CFG['experiments'])
-    for m in sorted(rows, key=lambda r: (order.index(r['experiment']), r['sahi'])):
-        ts = m.get('train_seconds')
-        table.append([m['experiment'] + (' + SAHI' if m['sahi'] else ''), m['setup'], m['imgsz'],
-                      f'{100 * m["map50"]:.2f}', f'{100 * m["map50_95"]:.2f}', f'{100 * m["ap_small"]:.2f}',
-                      f'{100 * m["precision"]:.2f}', f'{100 * m["recall"]:.2f}', f'{100 * m["f1"]:.2f}',
-                      f'{m["params"] / 1e6:.1f}', f'{m["gflops"]:.1f}' if m.get('gflops') else 'n/a',
-                      f'{m["latency_ms"]["total"]:.1f}', f'{m["latency_ms"]["postprocess"]:.1f}',
-                      m.get('epochs_trained') or '-', f'{ts / 3600:.2f}' if ts else '-', m.get('train_gpu') or '-'])
-    md = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(map(str, r)) + ' |' for r in table]
-    with open(RESULTS / 'comparison.csv', 'w', newline='', encoding='utf-8') as f:
-        csv.writer(f).writerows([head] + table)
-    gpus = sorted({m['gpu'] for m in rows})
-    note = '' if len(gpus) == 1 else (' Recommended: run `python skyscout.py latency` on one machine so every '
-                                      'latency comes from the same GPU.')
-    figs = [p for p in (plot_main_metrics(), plot_costs(rows), plot_per_class(), plot_map_vs_latency(rows),
-                        plot_training_curves(), plot_setups(), plot_input_size(), plot_sahi(), plot_data_efficiency(),
-                        plot_quality(split), plot_samples(split)) if p]
-    text = (f'### SkyScout results\n\nAll models scored on the VisDrone-DET **{split}** split with the same evaluation code. '
-            f'Latency measured with batch 1 on: {", ".join(gpus)}.{note} Train time is wall time summed over all sessions, '
-            f'so it depends on the machine each run used. Runs that continue from another run (like the long D-FINE run) '
-            f'show epochs as setup + extra, and their train time includes the setup run.\n\n#### Comparison\n\n' + '\n'.join(md) + '\n\n'
-            + ''.join(f'![{p.stem}](plots/{p.name})\n\n' for p in figs)
-            + '#### Per-model details\n\n' + ''.join(f'- [{m["experiment"]}{" + SAHI" if m["sahi"] else ""}]'
-                                                   f'({rel(eval_dir(m["experiment"], split, m["sahi"]) / "report.md")[len("results/"):]})\n' for m in rows))
-    write_text(RESULTS / 'comparison.md', text)
-    write_status()
-    print(f'Report written to {rel(RESULTS / "comparison.md")}')
-    return text
-
-
 def _family_color(m):
     order = ['yolo11', 'yolo26', 'dfine']
     return PALETTE[next(i for i, k in enumerate(order) if m['experiment'].startswith(k))]
+
+
+def main_models(split=None):
+    '''Baseline, newest YOLO and fine-tuned D-FINE (config report.main_models) that have results, as {name: label}.'''
+    split = split or CFG['evaluation']['report_split']
+    out = {}
+    for name, label in CFG['report']['main_models'].items():
+        name = resolve_name(name)
+        if name == 'dfine_best_long_640' and not metrics_for(name, split):
+            name = best_dfine()
+        if name and metrics_for(name, split):
+            out[name] = label
+    return out
+
+
+def _grouped(ax, groups, series, fmt='{:.1f}'):
+    '''Grouped bars: groups on x, one colored bar per series {label: values}.'''
+    x, n = np.arange(len(groups)), len(series)
+    width = 0.8 / max(n, 1)
+    for j, (label, vals) in enumerate(series.items()):
+        bars = ax.bar(x + (j - (n - 1) / 2) * width, vals, width, color=PALETTE[j], edgecolor=SURFACE, linewidth=2, label=label)
+        for r, v in zip(bars, vals):
+            ax.text(r.get_x() + r.get_width() / 2, v, fmt.format(v), ha='center', va='bottom', fontsize=7, color=INK2)
+    ax.set_xticks(x, groups)
+    # headroom so the one-row legend never covers a bar label
+    ax.set_ylim(0, 1.2 * max(max(v) for v in series.values()))
+    ax.legend(loc='upper left', ncol=n, frameon=False, fontsize=8)
+
+
+def plot_main_metrics():
+    split = CFG['evaluation']['report_split']
+    mm = main_models(split)
+    if len(mm) < 2:
+        return None
+    plt = _plt()
+    keys = [('map50', 'mAP@50'), ('map50_95', 'mAP@50-95'), ('ap_small', 'AP small'), ('precision', 'Precision'),
+            ('recall', 'Recall'), ('f1', 'F1')]
+    fig, ax = plt.subplots(figsize=(10, 4.2))
+    _grouped(ax, [k[1] for k in keys], {lab: [100 * metrics_for(n, split)[k] for k, _ in keys] for n, lab in mm.items()})
+    ax.set_ylabel('Score (%)')
+    ax.set_title(f'Baseline vs newest YOLO vs fine-tuned D-FINE ({split} split)', loc='left')
+    return _save(fig, PLOTS / 'main_metrics.png')
+
+
+def plot_costs(rows):
+    '''Computation cost of the main models: parameters, GFLOPs, latency and training time.'''
+    split = CFG['evaluation']['report_split']
+    mm = main_models(split)
+    by_name = {m['experiment']: m for m in rows if not m['sahi']}
+    mm = {n: lab for n, lab in mm.items() if n in by_name}
+    if len(mm) < 2:
+        return None
+    plt = _plt()
+    panels = [('Parameters (M)', lambda m: m['params'] / 1e6), ('GFLOPs per image', lambda m: m.get('gflops') or 0),
+              ('Latency (ms per image)', lambda m: m['latency_ms']['total']),
+              ('Training time (h)', lambda m: (m.get('train_seconds') or 0) / 3600)]
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.8))
+    for ax, (title, fn) in zip(axes, panels):
+        vals = [fn(by_name[n]) for n in mm]
+        bars = ax.bar(range(len(mm)), vals, color=PALETTE[:len(mm)], edgecolor=SURFACE, linewidth=2, width=0.6)
+        for r, v in zip(bars, vals):
+            ax.text(r.get_x() + r.get_width() / 2, v, f'{v:.1f}', ha='center', va='bottom', fontsize=8, color=INK2)
+        ax.set_xticks(range(len(mm)), [n.split('_')[0] for n in mm])
+        ax.set_title(title, loc='left', fontsize=10)
+    gpus = sorted({by_name[n]['gpu'] for n in mm})
+    warm = [n for n in mm if warm_start(n)]
+    extra = f'; {", ".join(n.split("_")[0] for n in warm)} train time includes its setup run' if warm else ''
+    fig.suptitle(f'Computation cost (latency on {", ".join(gpus)}, batch 1{extra})', x=0.02, ha='left')
+    return _save(fig, PLOTS / 'compute_cost.png')
+
+
+def plot_per_class():
+    split = CFG['evaluation']['report_split']
+    mm = main_models(split)
+    if len(mm) < 2:
+        return None
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(12, 4.2))
+    _grouped(ax, NAMES, {lab: [100 * r['ap50'] for r in metrics_for(n, split)['per_class']] for n, lab in mm.items()}, fmt='{:.0f}')
+    ax.set_ylabel('AP@50 (%)')
+    ax.set_title('Per-class AP@50', loc='left')
+    ax.tick_params(axis='x', rotation=20)
+    return _save(fig, PLOTS / 'per_class_ap50.png')
 
 
 def plot_map_vs_latency(rows):
@@ -1704,6 +1722,40 @@ def plot_map_vs_latency(rows):
     ax.set_title('Accuracy vs speed (squares = SAHI)', loc='left')
     ax.legend(loc='best')
     return _save(fig, PLOTS / 'map_vs_latency.png')
+
+
+def plot_training_curves():
+    '''Val mAP per epoch for YOLO and train/val loss per epoch for D-FINE, read from runs/.'''
+    import pandas as pd
+    yolo = {n: RUNS / n / 'results.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'yolo'}
+    yolo = {n: p for n, p in yolo.items() if p.exists()}
+    dfine = {n: RUNS / n / 'history.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'dfine'}
+    dfine = {n: p for n, p in dfine.items() if p.exists() and 'fraction' not in CFG['experiments'][n]}
+    if not yolo and not dfine:
+        return None
+    plt = _plt()
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    for j, (n, p) in enumerate(yolo.items()):
+        d = pd.read_csv(p)
+        d.columns = [c.strip() for c in d.columns]
+        axes[0].plot(d['epoch'], 100 * d['metrics/mAP50-95(B)'], color=PALETTE[j], linewidth=2, label=n)
+    axes[0].set_title('YOLO val mAP@50-95 per epoch (%)', loc='left')
+    axes[0].set_xlabel('Epoch')
+    for j, (n, p) in enumerate(dfine.items()):
+        d = pd.read_csv(p).drop_duplicates('epoch', keep='last')
+        # a warm-started run is drawn after the epochs of the run it continues from
+        base = warm_start(n)
+        start = len(pd.read_csv(dfine[base]).drop_duplicates('epoch')) if base in dfine else 0
+        ep = d['epoch'] + 1 + start
+        axes[1].plot(ep, d['loss'], color=PALETTE[j], linewidth=2, label=f'{n} train')
+        if 'val_loss' in d:
+            axes[1].plot(ep, d['val_loss'], color=PALETTE[j], linewidth=2, linestyle='--', label=f'{n} val')
+    axes[1].set_title('D-FINE loss per epoch (dashed = val)', loc='left')
+    axes[1].set_xlabel('Epoch')
+    for ax in axes:
+        if ax.lines:
+            ax.legend(fontsize=7)
+    return _save(fig, PLOTS / 'training_curves.png')
 
 
 def plot_setups():
@@ -1783,154 +1835,6 @@ def plot_data_efficiency():
     return _save(fig, PLOTS / 'data_efficiency.png')
 
 
-def plot_samples(split):
-    names = [n for n in CFG['experiments'] if metrics_for(n, split)]
-    dfine = 'dfine_best_long_640' if 'dfine_best_long_640' in names else best_dfine()
-    names = [n for n in names if n in ('yolo11s_640', 'yolo26s_640', dfine)] or names[:3]
-    ids = sample_ids(split)
-    if not names or not ids:
-        return None
-    plt = _plt()
-    coco = load_coco(split)
-    files = {im['id']: im['file_name'] for im in coco['images']}
-    gts = gt_by_image(coco)
-    fig, axes = plt.subplots(len(ids), len(names) + 1, figsize=(4 * (len(names) + 1), 3 * len(ids)), squeeze=False)
-    for r, iid in enumerate(ids):
-        img = read_rgb(split_dir(split) / 'images' / files[iid])
-        gb, gc = gts[iid]
-        panels = [('ground truth', draw_dets(img, gb, np.ones(len(gc)), gc))]
-        for n in names:
-            d = metrics_for(n, split)['samples'].get(str(iid))
-            if d:
-                panels.append((f'{n} (conf {best_conf(n):.2f})',
-                               draw_dets(img, np.array(d[0]).reshape(-1, 4), np.array(d[1]), np.array(d[2], int), best_conf(n))))
-        for c, ax in enumerate(axes[r]):
-            ax.axis('off')
-            if c < len(panels):
-                ax.imshow(panels[c][1])
-                if r == 0:
-                    ax.set_title(panels[c][0], fontsize=10)
-    fig.suptitle('Sample predictions (each model at its best-F1 confidence)', x=0.02, ha='left')
-    return _save(fig, PLOTS / 'sample_predictions.png')
-
-
-def main_models(split=None):
-    '''Baseline, newest YOLO and fine-tuned D-FINE (config report.main_models) that have results, as {name: label}.'''
-    split = split or CFG['evaluation']['report_split']
-    out = {}
-    for name, label in CFG['report']['main_models'].items():
-        name = resolve_name(name)
-        if name == 'dfine_best_long_640' and not metrics_for(name, split):
-            name = best_dfine()
-        if name and metrics_for(name, split):
-            out[name] = label
-    return out
-
-
-def _grouped(ax, groups, series, fmt='{:.1f}'):
-    '''Grouped bars: groups on x, one colored bar per series {label: values}.'''
-    x, n = np.arange(len(groups)), len(series)
-    width = 0.8 / max(n, 1)
-    for j, (label, vals) in enumerate(series.items()):
-        bars = ax.bar(x + (j - (n - 1) / 2) * width, vals, width, color=PALETTE[j], edgecolor=SURFACE, linewidth=2, label=label)
-        for r, v in zip(bars, vals):
-            ax.text(r.get_x() + r.get_width() / 2, v, fmt.format(v), ha='center', va='bottom', fontsize=7, color=INK2)
-    ax.set_xticks(x, groups)
-    # headroom so the one-row legend never covers a bar label
-    ax.set_ylim(0, 1.2 * max(max(v) for v in series.values()))
-    ax.legend(loc='upper left', ncol=n, frameon=False, fontsize=8)
-
-
-def plot_main_metrics():
-    split = CFG['evaluation']['report_split']
-    mm = main_models(split)
-    if len(mm) < 2:
-        return None
-    plt = _plt()
-    keys = [('map50', 'mAP@50'), ('map50_95', 'mAP@50-95'), ('ap_small', 'AP small'), ('precision', 'Precision'),
-            ('recall', 'Recall'), ('f1', 'F1')]
-    fig, ax = plt.subplots(figsize=(10, 4.2))
-    _grouped(ax, [k[1] for k in keys], {lab: [100 * metrics_for(n, split)[k] for k, _ in keys] for n, lab in mm.items()})
-    ax.set_ylabel('Score (%)')
-    ax.set_title(f'Baseline vs newest YOLO vs fine-tuned D-FINE ({split} split)', loc='left')
-    return _save(fig, PLOTS / 'main_metrics.png')
-
-
-def plot_per_class():
-    split = CFG['evaluation']['report_split']
-    mm = main_models(split)
-    if len(mm) < 2:
-        return None
-    plt = _plt()
-    fig, ax = plt.subplots(figsize=(12, 4.2))
-    _grouped(ax, NAMES, {lab: [100 * r['ap50'] for r in metrics_for(n, split)['per_class']] for n, lab in mm.items()}, fmt='{:.0f}')
-    ax.set_ylabel('AP@50 (%)')
-    ax.set_title('Per-class AP@50', loc='left')
-    ax.tick_params(axis='x', rotation=20)
-    return _save(fig, PLOTS / 'per_class_ap50.png')
-
-
-def plot_costs(rows):
-    '''Computation cost of the main models: parameters, GFLOPs, latency and training time.'''
-    split = CFG['evaluation']['report_split']
-    mm = main_models(split)
-    by_name = {m['experiment']: m for m in rows if not m['sahi']}
-    mm = {n: lab for n, lab in mm.items() if n in by_name}
-    if len(mm) < 2:
-        return None
-    plt = _plt()
-    panels = [('Parameters (M)', lambda m: m['params'] / 1e6), ('GFLOPs per image', lambda m: m.get('gflops') or 0),
-              ('Latency (ms per image)', lambda m: m['latency_ms']['total']),
-              ('Training time (h)', lambda m: (m.get('train_seconds') or 0) / 3600)]
-    fig, axes = plt.subplots(1, 4, figsize=(13, 3.8))
-    for ax, (title, fn) in zip(axes, panels):
-        vals = [fn(by_name[n]) for n in mm]
-        bars = ax.bar(range(len(mm)), vals, color=PALETTE[:len(mm)], edgecolor=SURFACE, linewidth=2, width=0.6)
-        for r, v in zip(bars, vals):
-            ax.text(r.get_x() + r.get_width() / 2, v, f'{v:.1f}', ha='center', va='bottom', fontsize=8, color=INK2)
-        ax.set_xticks(range(len(mm)), [n.split('_')[0] for n in mm])
-        ax.set_title(title, loc='left', fontsize=10)
-    gpus = sorted({by_name[n]['gpu'] for n in mm})
-    warm = [n for n in mm if warm_start(n)]
-    extra = f'; {", ".join(n.split("_")[0] for n in warm)} train time includes its setup run' if warm else ''
-    fig.suptitle(f'Computation cost (latency on {", ".join(gpus)}, batch 1{extra})', x=0.02, ha='left')
-    return _save(fig, PLOTS / 'compute_cost.png')
-
-
-def plot_training_curves():
-    '''Val mAP per epoch for YOLO and train/val loss per epoch for D-FINE, read from runs/.'''
-    import pandas as pd
-    yolo = {n: RUNS / n / 'results.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'yolo'}
-    yolo = {n: p for n, p in yolo.items() if p.exists()}
-    dfine = {n: RUNS / n / 'history.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'dfine'}
-    dfine = {n: p for n, p in dfine.items() if p.exists() and 'fraction' not in CFG['experiments'][n]}
-    if not yolo and not dfine:
-        return None
-    plt = _plt()
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-    for j, (n, p) in enumerate(yolo.items()):
-        d = pd.read_csv(p)
-        d.columns = [c.strip() for c in d.columns]
-        axes[0].plot(d['epoch'], 100 * d['metrics/mAP50-95(B)'], color=PALETTE[j], linewidth=2, label=n)
-    axes[0].set_title('YOLO val mAP@50-95 per epoch (%)', loc='left')
-    axes[0].set_xlabel('Epoch')
-    for j, (n, p) in enumerate(dfine.items()):
-        d = pd.read_csv(p).drop_duplicates('epoch', keep='last')
-        # a warm-started run is drawn after the epochs of the run it continues from
-        base = warm_start(n)
-        start = len(pd.read_csv(dfine[base]).drop_duplicates('epoch')) if base in dfine else 0
-        ep = d['epoch'] + 1 + start
-        axes[1].plot(ep, d['loss'], color=PALETTE[j], linewidth=2, label=f'{n} train')
-        if 'val_loss' in d:
-            axes[1].plot(ep, d['val_loss'], color=PALETTE[j], linewidth=2, linestyle='--', label=f'{n} val')
-    axes[1].set_title('D-FINE loss per epoch (dashed = val)', loc='left')
-    axes[1].set_xlabel('Epoch')
-    for ax in axes:
-        if ax.lines:
-            ax.legend(fontsize=7)
-    return _save(fig, PLOTS / 'training_curves.png')
-
-
 def dense_crop(boxes, h, w, frac=0.4):
     '''Window (x1, y1, x2, y2) covering frac of each side with the most box centers in it.'''
     cw, ch = int(w * frac), int(h * frac)
@@ -1985,6 +1889,178 @@ def plot_quality(split=None):
     fig.suptitle('Zoomed view of dense test images (each model at its best-F1 confidence, box color = class)', x=0.02, ha='left')
     return _save(fig, PLOTS / 'quality_zoom.png')
 
+
+def plot_samples(split):
+    names = [n for n in CFG['experiments'] if metrics_for(n, split)]
+    dfine = 'dfine_best_long_640' if 'dfine_best_long_640' in names else best_dfine()
+    names = [n for n in names if n in ('yolo11s_640', 'yolo26s_640', dfine)] or names[:3]
+    ids = sample_ids(split)
+    if not names or not ids:
+        return None
+    plt = _plt()
+    coco = load_coco(split)
+    files = {im['id']: im['file_name'] for im in coco['images']}
+    gts = gt_by_image(coco)
+    fig, axes = plt.subplots(len(ids), len(names) + 1, figsize=(4 * (len(names) + 1), 3 * len(ids)), squeeze=False)
+    for r, iid in enumerate(ids):
+        img = read_rgb(split_dir(split) / 'images' / files[iid])
+        gb, gc = gts[iid]
+        panels = [('ground truth', draw_dets(img, gb, np.ones(len(gc)), gc))]
+        for n in names:
+            d = metrics_for(n, split)['samples'].get(str(iid))
+            if d:
+                panels.append((f'{n} (conf {best_conf(n):.2f})',
+                               draw_dets(img, np.array(d[0]).reshape(-1, 4), np.array(d[1]), np.array(d[2], int), best_conf(n))))
+        for c, ax in enumerate(axes[r]):
+            ax.axis('off')
+            if c < len(panels):
+                ax.imshow(panels[c][1])
+                if r == 0:
+                    ax.set_title(panels[c][0], fontsize=10)
+    fig.suptitle('Sample predictions (each model at its best-F1 confidence)', x=0.02, ha='left')
+    return _save(fig, PLOTS / 'sample_predictions.png')
+
+
+def make_report():
+    '''Comparison table and plots from every saved metrics.json. Safe to run at any time.'''
+    plt = _plt()
+    split = CFG['evaluation']['report_split']
+    lat = read_json(RESULTS / 'latency.json', {})
+    rows = []
+    for name in CFG['experiments']:
+        for sahi in (False, True):
+            m = metrics_for(name, split, sahi)
+            if m:
+                # Prefer latency re-measured on one shared GPU (python skyscout.py latency)
+                entry = lat.get(name + ('+sahi' if sahi else ''))
+                if entry:
+                    m['latency_ms'], m['gpu'] = entry['latency_ms'], entry['gpu']
+                # A warm-started run also owns the epochs and train time of the run it continued from
+                base = metrics_for(warm_start(name), split) if warm_start(name) else None
+                if base:
+                    m['train_seconds'] = (m.get('train_seconds') or 0) + (base.get('train_seconds') or 0)
+                    m['epochs_trained'] = f'{base.get("epochs_trained")}+{m.get("epochs_trained")}'
+                rows.append(m)
+    if not rows:
+        print('No evaluated models yet. Recommended: run an experiment first')
+        return None
+    head = ['Model', 'Setup', 'Input', 'mAP@50', 'mAP@50-95', 'APs', 'Precision', 'Recall', 'F1',
+            'Params (M)', 'GFLOPs', 'Latency (ms)', 'NMS/post (ms)', 'Epochs', 'Train time (h)', 'Train GPU']
+    table = []
+    # config order everywhere (YOLO11s, YOLO26s, D-FINE ...), SAHI row right after its model
+    order = list(CFG['experiments'])
+    for m in sorted(rows, key=lambda r: (order.index(r['experiment']), r['sahi'])):
+        ts = m.get('train_seconds')
+        table.append([m['experiment'] + (' + SAHI' if m['sahi'] else ''), m['setup'], m['imgsz'],
+                      f'{100 * m["map50"]:.2f}', f'{100 * m["map50_95"]:.2f}', f'{100 * m["ap_small"]:.2f}',
+                      f'{100 * m["precision"]:.2f}', f'{100 * m["recall"]:.2f}', f'{100 * m["f1"]:.2f}',
+                      f'{m["params"] / 1e6:.1f}', f'{m["gflops"]:.1f}' if m.get('gflops') else 'n/a',
+                      f'{m["latency_ms"]["total"]:.1f}', f'{m["latency_ms"]["postprocess"]:.1f}',
+                      m.get('epochs_trained') or '-', f'{ts / 3600:.2f}' if ts else '-', m.get('train_gpu') or '-'])
+    md = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(map(str, r)) + ' |' for r in table]
+    with open(RESULTS / 'comparison.csv', 'w', newline='', encoding='utf-8') as f:
+        csv.writer(f).writerows([head] + table)
+    gpus = sorted({m['gpu'] for m in rows})
+    note = '' if len(gpus) == 1 else (' Recommended: run `python skyscout.py latency` on one machine so every '
+                                      'latency comes from the same GPU.')
+    figs = [p for p in (plot_main_metrics(), plot_costs(rows), plot_per_class(), plot_map_vs_latency(rows),
+                        plot_training_curves(), plot_setups(), plot_input_size(), plot_sahi(), plot_data_efficiency(),
+                        plot_quality(split), plot_samples(split)) if p]
+    text = (f'### SkyScout results\n\nAll models scored on the VisDrone-DET **{split}** split with the same evaluation code. '
+            f'Latency measured with batch 1 on: {", ".join(gpus)}.{note} Train time is wall time summed over all sessions, '
+            f'so it depends on the machine each run used. Runs that continue from another run (like the long D-FINE run) '
+            f'show epochs as setup + extra, and their train time includes the setup run.\n\n#### Comparison\n\n' + '\n'.join(md) + '\n\n'
+            + ''.join(f'![{p.stem}](plots/{p.name})\n\n' for p in figs)
+            + '#### Per-model details\n\n' + ''.join(f'- [{m["experiment"]}{" + SAHI" if m["sahi"] else ""}]'
+                                                   f'({rel(eval_dir(m["experiment"], split, m["sahi"]) / "report.md")[len("results/"):]})\n' for m in rows))
+    write_text(RESULTS / 'comparison.md', text)
+    write_status()
+    print(f'Report written to {rel(RESULTS / "comparison.md")}')
+    return text
+
+
+# Pipeline
+
+def experiment_done(name):
+    return is_done(f'train_{name}') and all(is_done(f'eval_{name}_{s}') for s in CFG['evaluation']['splits'])
+
+
+def run_experiment(name, redo=False, anywhere=False):
+    '''Train (or resume), then evaluate on every split in config. Each part is recorded.'''
+    e = experiment(name)
+    if not allowed_here(e) and not anywhere:
+        print(f'Recommended: run {name} on {", ".join(e["run_on"])} (this machine is {PROFILE}). Use anywhere=True to override')
+        return None
+    run_step(f'train_{name}', train, name, redo=redo)
+    out = {}
+    for split in CFG['evaluation']['splits']:
+        run_step(f'eval_{name}_{split}', evaluate, name, split, redo=redo)
+        out[split] = metrics_for(name, split)
+    return out
+
+
+def run_sahi(redo=False):
+    split = CFG['evaluation']['report_split']
+    for name in map(resolve_name, CFG['sahi']['experiments']):
+        if name and model_path(name).exists():
+            run_step(f'sahi_{name}', evaluate, name, split, sahi=True, redo=redo)
+
+
+def run_child(*args):
+    '''Run one CLI command in a fresh Python process so TensorFlow and PyTorch never share GPU memory.'''
+    cmd = [sys.executable, str(ROOT / 'skyscout.py'), *args]
+    env = {**os.environ, 'SKYSCOUT_PROFILE': PROFILE, 'PYTHONUNBUFFERED': '1'}
+    code = subprocess.run(cmd, cwd=str(ROOT), env=env).returncode
+    if code != 0:
+        log(f'{" ".join(args)} stopped with exit code {code}, see results/STATUS.md')
+    return code == 0
+
+
+def run_all(isolate=None):
+    '''Everything this machine is allowed to run, in config order. Re-run after any interruption.'''
+    isolate = 'ipykernel' not in sys.modules if isolate is None else isolate
+    t0 = time.perf_counter()
+    log(f'run_all started on {PROFILE} ({gpu_name()})')
+    prepare_dataset()
+    if not (RESULTS / 'dataset_summary.md').exists():
+        dataset_summary()
+    failed = []
+    for name, e in CFG['experiments'].items():
+        if experiment_done(name):
+            continue
+        if not allowed_here(e):
+            print(f'Recommended: run {name} on {", ".join(e["run_on"])}')
+            continue
+        if e.get('setup') == 'best' and best_dfine() is None:
+            print(f'Skip {name}: the D-FINE setups are not all evaluated yet')
+            continue
+        if isolate:
+            ok = run_child('run', name)
+            if not ok:
+                # one retry from the last checkpoint, for one-off GPU driver errors
+                log(f'{name}: retrying once from the last checkpoint')
+                ok = run_child('run', name)
+        else:
+            try:
+                run_experiment(name)
+                ok = True
+            except Exception as ex:
+                print(f'{name} failed: {type(ex).__name__}: {ex}')
+                ok = False
+        if not ok:
+            failed.append(name)
+    if isolate:
+        run_child('sahi')
+        run_child('latency')
+    else:
+        run_sahi()
+        benchmark_latency()
+    make_report()
+    show_status()
+    log(f'run_all finished in {fmt_dur(time.perf_counter() - t0)}' + (f', failed: {", ".join(failed)}' if failed else ''))
+
+
+# Side-by-side comparison figures
 
 def compare_ids(split=None):
     '''Busy test images for side-by-side figures: one per scene sequence, picked with the fixed seed.'''
@@ -2086,6 +2162,83 @@ def make_comparisons(split=None):
     return out
 
 
+# Video helpers and demo samples
+
+def even_resize(img, max_w):
+    '''Shrink to max_w wide with even sides (needed by the H.264 video encoder).'''
+    import cv2
+    h, w = img.shape[:2]
+    s = min(1.0, max_w / w)
+    nw, nh = max(int(w * s) // 2 * 2, 2), max(int(h * s) // 2 * 2, 2)
+    return img if (nw, nh) == (w, h) else cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+
+
+def video_writer(path, fps):
+    import imageio.v2 as iio
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    # yuv420p plays in every browser, faststart lets playback start before the file is fully loaded
+    return iio.get_writer(str(path), fps=max(fps, 1), codec='libx264', macro_block_size=1, quality=6,
+                          pixelformat='yuv420p', output_params=['-movflags', '+faststart'], ffmpeg_log_level='error')
+
+
+def iter_frames(video, stride, limit):
+    '''(frame index, RGB frame) of a video, every stride-th frame, at most limit frames.'''
+    import cv2
+    cap = cv2.VideoCapture(video)
+    idx, done = 0, 0
+    try:
+        while done < limit:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if idx % stride == 0:
+                yield idx, cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                done += 1
+            idx += 1
+    finally:
+        cap.release()
+
+
+def sample_clip():
+    '''Short clip from the VisDrone test-dev sequence with the most frames (frames are far apart, so motion is jumpy).'''
+    dc = CFG['demo']
+    out = DOWNLOADS / 'samples' / 'visdrone_testdev_clip.mp4'
+    if out.exists():
+        return out
+    split = CFG['evaluation']['report_split']
+    seqs = defaultdict(list)
+    for im in load_coco(split)['images']:
+        seqs[(im['file_name'].split('_')[0], im['width'], im['height'])].append(im['file_name'])
+    frames = sorted(max(seqs.values(), key=len))[:dc['clip_frames']]
+    tmp = out.with_name('clip_tmp.mp4')
+    with video_writer(tmp, dc['clip_fps']) as w:
+        for f in frames:
+            w.append_data(even_resize(read_rgb(split_dir(split) / 'images' / f), dc['video_max_width']))
+    os.replace(tmp, out)
+    print(f'Sample clip: {len(frames)} frames saved to {rel(out)}')
+    return out
+
+
+def sample_videos():
+    '''Demo videos: the VisDrone sample clip, any URL in config, and every .mp4 put in downloads/samples.'''
+    folder = DOWNLOADS / 'samples'
+    folder.mkdir(parents=True, exist_ok=True)
+    for url in CFG['demo'].get('sample_video_urls') or []:
+        try:
+            download(url, folder / Path(url.split('?')[0]).name)
+        except Exception as e:
+            print(f'Sample video not downloaded ({type(e).__name__}): {url}')
+    kept = sorted(SAMPLES.glob('*.mp4'))
+    if not kept:
+        try:
+            sample_clip()
+        except Exception as e:
+            print(f'Sample clip not made ({type(e).__name__}: {e})')
+    # the clip in samples/ is a smaller copy, so a same-named one in downloads/samples is skipped
+    extra = [p for p in folder.glob('*.mp4') if p.name != 'clip_tmp.mp4' and p.name not in {k.name for k in kept}]
+    return kept + sorted(extra)
+
+
 def export_samples(split=None):
     '''Copy the comparison test images and a small sample clip into samples/ so the demo works without the dataset.'''
     split = split or CFG['evaluation']['report_split']
@@ -2102,8 +2255,7 @@ def export_samples(split=None):
 
 
 def export_video_samples(zip_path=None):
-    '''Real video clips for the demo from the VisDrone2019-VID zip (read in place, not unpacked): the busiest
-    sequences from different scenes, saved to samples/ as short H.264 clips.'''
+    '''Demo clips in samples/: the busiest VisDrone2019-VID sequences from different scenes (zip read in place).'''
     dc = CFG['demo']
     zpath = Path(zip_path) if zip_path else DOWNLOADS / 'vid' / 'VisDrone2019-VID-val.zip'
     if not zpath.exists():
@@ -2145,27 +2297,7 @@ def export_video_samples(zip_path=None):
     return out
 
 
-def pack_models():
-    '''Zip the demo models (config demo.pack_models) for sharing. D-FINE is saved without optimizer state (about 3x smaller).'''
-    names = [resolve_name(n) for n in CFG['demo']['pack_models']]
-    out = DOWNLOADS / 'skyscout_models.zip'
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = DOWNLOADS / 'pack_tmp'
-    tmp.mkdir(exist_ok=True)
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
-        for n in names:
-            src, small = model_path(n), tmp / model_path(n).name
-            if experiment(n)['family'] == 'dfine':
-                load_runner(n).det.save_weights(str(small))
-                _RUNNERS.pop(n, None)
-            else:
-                clean_yolo_checkpoint(src, small)
-            z.write(small, f'models/{src.name}')
-            z.write(MODELS / f'{n}.json', f'models/{n}.json')
-    shutil.rmtree(tmp, ignore_errors=True)
-    log(f'packed {len(names)} models into {rel(out)} ({out.stat().st_size / 1e6:.0f} MB), sha256 {sha256(out)}')
-    return out
-
+# Shared demo models (zip on a release)
 
 def sha256(path):
     import hashlib
@@ -2207,9 +2339,30 @@ def clean_yolo_checkpoint(src, dst):
     return dst
 
 
+def pack_models():
+    '''Zip the demo models (config demo.pack_models) for sharing. D-FINE is saved without optimizer state (about 3x smaller).'''
+    names = [resolve_name(n) for n in CFG['demo']['pack_models']]
+    out = DOWNLOADS / 'skyscout_models.zip'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DOWNLOADS / 'pack_tmp'
+    tmp.mkdir(exist_ok=True)
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
+        for n in names:
+            src, small = model_path(n), tmp / model_path(n).name
+            if experiment(n)['family'] == 'dfine':
+                load_runner(n).det.save_weights(str(small))
+                _RUNNERS.pop(n, None)
+            else:
+                clean_yolo_checkpoint(src, small)
+            z.write(small, f'models/{src.name}')
+            z.write(MODELS / f'{n}.json', f'models/{n}.json')
+    shutil.rmtree(tmp, ignore_errors=True)
+    log(f'packed {len(names)} models into {rel(out)} ({out.stat().st_size / 1e6:.0f} MB), sha256 {sha256(out)}')
+    return out
+
+
 def fetch_models(url=None):
-    '''Unzip the shared demo models into models/ when they are missing. url is a link or a path to the zip
-    (for example on Drive), else SKYSCOUT_MODELS_URL, else demo.models_url.'''
+    '''Unzip the demo models into models/ if missing. url: link or path, else SKYSCOUT_MODELS_URL, else demo.models_url.'''
     names = [resolve_name(n) for n in CFG['demo']['pack_models']]
     if all(n and model_path(n).exists() for n in names):
         return MODELS
@@ -2230,87 +2383,6 @@ def fetch_models(url=None):
     return MODELS
 
 
-# Pipeline
-
-def run_experiment(name, redo=False, anywhere=False):
-    '''Train (or resume), then evaluate on every split in config. Each part is recorded.'''
-    e = experiment(name)
-    if not allowed_here(e) and not anywhere:
-        print(f'Recommended: run {name} on {", ".join(e["run_on"])} (this machine is {PROFILE}). Use anywhere=True to override')
-        return None
-    run_step(f'train_{name}', train, name, redo=redo)
-    out = {}
-    for split in CFG['evaluation']['splits']:
-        run_step(f'eval_{name}_{split}', evaluate, name, split, redo=redo)
-        out[split] = metrics_for(name, split)
-    return out
-
-
-def run_sahi(redo=False):
-    split = CFG['evaluation']['report_split']
-    for name in map(resolve_name, CFG['sahi']['experiments']):
-        if name and model_path(name).exists():
-            run_step(f'sahi_{name}', evaluate, name, split, sahi=True, redo=redo)
-
-
-def experiment_done(name):
-    return is_done(f'train_{name}') and all(is_done(f'eval_{name}_{s}') for s in CFG['evaluation']['splits'])
-
-
-def run_child(*args):
-    '''Run one CLI command in a fresh Python process so TensorFlow and PyTorch never share GPU memory.'''
-    cmd = [sys.executable, str(ROOT / 'skyscout.py'), *args]
-    env = {**os.environ, 'SKYSCOUT_PROFILE': PROFILE, 'PYTHONUNBUFFERED': '1'}
-    code = subprocess.run(cmd, cwd=str(ROOT), env=env).returncode
-    if code != 0:
-        log(f'{" ".join(args)} stopped with exit code {code}, see results/STATUS.md')
-    return code == 0
-
-
-def run_all(isolate=None):
-    '''Everything this machine is allowed to run, in config order. Re-run after any interruption.'''
-    isolate = 'ipykernel' not in sys.modules if isolate is None else isolate
-    t0 = time.perf_counter()
-    log(f'run_all started on {PROFILE} ({gpu_name()})')
-    prepare_dataset()
-    if not (RESULTS / 'dataset_summary.md').exists():
-        dataset_summary()
-    failed = []
-    for name, e in CFG['experiments'].items():
-        if experiment_done(name):
-            continue
-        if not allowed_here(e):
-            print(f'Recommended: run {name} on {", ".join(e["run_on"])}')
-            continue
-        if e.get('setup') == 'best' and best_dfine() is None:
-            print(f'Skip {name}: the D-FINE setups are not all evaluated yet')
-            continue
-        if isolate:
-            ok = run_child('run', name)
-            if not ok:
-                # one retry from the last checkpoint, for one-off GPU driver errors
-                log(f'{name}: retrying once from the last checkpoint')
-                ok = run_child('run', name)
-        else:
-            try:
-                run_experiment(name)
-                ok = True
-            except Exception as ex:
-                print(f'{name} failed: {type(ex).__name__}: {ex}')
-                ok = False
-        if not ok:
-            failed.append(name)
-    if isolate:
-        run_child('sahi')
-        run_child('latency')
-    else:
-        run_sahi()
-        benchmark_latency()
-    make_report()
-    show_status()
-    log(f'run_all finished in {fmt_dur(time.perf_counter() - t0)}' + (f', failed: {", ".join(failed)}' if failed else ''))
-
-
 # Gradio demo
 
 def detect(runner, img, conf, tiles=False):
@@ -2319,63 +2391,6 @@ def detect(runner, img, conf, tiles=False):
         return sahi_predict(runner, img, conf)
     out, t = runner.predict([img], conf)
     return out[0], t
-
-
-def even_resize(img, max_w):
-    '''Shrink to max_w wide with even sides (needed by the H.264 video encoder).'''
-    import cv2
-    h, w = img.shape[:2]
-    s = min(1.0, max_w / w)
-    nw, nh = max(int(w * s) // 2 * 2, 2), max(int(h * s) // 2 * 2, 2)
-    return img if (nw, nh) == (w, h) else cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
-
-
-def video_writer(path, fps):
-    import imageio.v2 as iio
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    # yuv420p plays in every browser, faststart puts the index first so playback starts before the whole file arrives
-    return iio.get_writer(str(path), fps=max(fps, 1), codec='libx264', macro_block_size=1, quality=6,
-                          pixelformat='yuv420p', output_params=['-movflags', '+faststart'], ffmpeg_log_level='error')
-
-
-def sample_clip():
-    '''Short clip from the VisDrone test-dev sequence with the most frames (frames are far apart, so motion is jumpy).'''
-    dc = CFG['demo']
-    out = DOWNLOADS / 'samples' / 'visdrone_testdev_clip.mp4'
-    if out.exists():
-        return out
-    split = CFG['evaluation']['report_split']
-    seqs = defaultdict(list)
-    for im in load_coco(split)['images']:
-        seqs[(im['file_name'].split('_')[0], im['width'], im['height'])].append(im['file_name'])
-    frames = sorted(max(seqs.values(), key=len))[:dc['clip_frames']]
-    tmp = out.with_name('clip_tmp.mp4')
-    with video_writer(tmp, dc['clip_fps']) as w:
-        for f in frames:
-            w.append_data(even_resize(read_rgb(split_dir(split) / 'images' / f), dc['video_max_width']))
-    os.replace(tmp, out)
-    print(f'Sample clip: {len(frames)} frames saved to {rel(out)}')
-    return out
-
-
-def sample_videos():
-    '''Demo videos: the VisDrone sample clip, any URL in config, and every .mp4 put in downloads/samples.'''
-    folder = DOWNLOADS / 'samples'
-    folder.mkdir(parents=True, exist_ok=True)
-    for url in CFG['demo'].get('sample_video_urls') or []:
-        try:
-            download(url, folder / Path(url.split('?')[0]).name)
-        except Exception as e:
-            print(f'Sample video not downloaded ({type(e).__name__}): {url}')
-    kept = sorted(SAMPLES.glob('*.mp4'))
-    if not kept:
-        try:
-            sample_clip()
-        except Exception as e:
-            print(f'Sample clip not made ({type(e).__name__}: {e})')
-    # the clip in samples/ is a smaller copy, so a same-named one in downloads/samples is skipped
-    extra = [p for p in folder.glob('*.mp4') if p.name != 'clip_tmp.mp4' and p.name not in {k.name for k in kept}]
-    return kept + sorted(extra)
 
 
 def demo_label(name):
@@ -2483,8 +2498,7 @@ def keep_classes(d, classes):
 
 
 def run_marks(runs, highlight):
-    '''Boxes only one model found among runs with the same SAHI setting (when highlight is on),
-    and boxes SAHI adds over the same model on the full image.'''
+    '''Boxes only one model found in its row (when highlight is on), and boxes SAHI adds over the full image.'''
     uniq = {}
     if highlight:
         for v in {k[1] for k in runs}:
@@ -2562,8 +2576,7 @@ def compose_grid(img, runs_f, models, variants, highlight, show_sahi, width):
 
 
 def results_html(cols, rows, note=''):
-    '''Table with one column per run (same order as the tiles) and one row per measure. rows = (name, shown values,
-    numbers, 'max' or 'min' or None); the best run of a row is highlighted when there is more than one run.'''
+    '''One column per run, one row per measure: (name, shown values, numbers, 'max'/'min'/None). Best run in green.'''
     head = '<tr><th></th>' + ''.join(f'<th>{c}</th>' for c in cols) + '</tr>'
     body = ''
     for name, shown, nums, better in rows:
@@ -2574,24 +2587,6 @@ def results_html(cols, rows, note=''):
         body += f'<tr><td>{name}</td>{cells}</tr>'
     tail = f'<div class="sk-note">{note}</div>' if note else ''
     return f'<div class="sk-res"><table>{head}{body}</table>{tail}</div>'
-
-
-def iter_frames(video, stride, limit):
-    '''(frame index, RGB frame) of a video, every stride-th frame, at most limit frames.'''
-    import cv2
-    cap = cv2.VideoCapture(video)
-    idx, done = 0, 0
-    try:
-        while done < limit:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if idx % stride == 0:
-                yield idx, cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                done += 1
-            idx += 1
-    finally:
-        cap.release()
 
 
 DEMO_CSS = '''
@@ -2693,6 +2688,7 @@ table.sk-abbr td.best {color: #16a34a}
 #sk-models label span::after {display: block; font-size: .72rem; font-weight: 400; color: var(--body-text-color-subdued);
           margin: 1px 0 0 44px}
 '''
+
 # one colored square per class in the class filter, same colors as the boxes
 DEMO_CSS += ''.join(f'#sk-classes label:nth-child({k + 1}) span::before {{content: ""; display: inline-block; width: 10px; '
                     f'height: 10px; border-radius: 3px; margin-right: 6px; background: {c}}}\n' for k, c in enumerate(BOX_COLORS))
@@ -2719,7 +2715,6 @@ SYNC_JS = '''<script>
 </script>'''
 
 _DEMO = []
-
 
 def launch_demo(name=None, share=None):
     '''Gradio app: run one or more models on a drone photo or video and compare them side by side.'''
@@ -3073,6 +3068,8 @@ def launch_demo(name=None, share=None):
     return app.launch(share=share, server_port=dc['server_port'], theme=theme, css=DEMO_CSS + model_css, head=SYNC_JS,
                       allowed_paths=[str(data_dir()), str(DOWNLOADS / 'samples'), str(SAMPLES), str(RESULTS)])
 
+
+# Command line
 
 def main(argv=None):
     p = argparse.ArgumentParser(description='SkyScout pipeline (settings in config.yaml)')

@@ -1,20 +1,11 @@
-# SkyScout settings and hyperparameters. Change values here, not in skyscout.py.
+# SkyScout settings and hyperparameters, in the order the pipeline uses them. Change values here, not in skyscout.py.
 
 seed: 42
 
-dataset:
-  base_url: https://github.com/ultralytics/assets/releases/download/v0.0.0
-  splits:
-    train: VisDrone2019-DET-train
-    val: VisDrone2019-DET-val
-    test: VisDrone2019-DET-test-dev
-  names: [pedestrian, people, bicycle, car, van, truck, tricycle, awning-tricycle, bus, motor]
-  drop_categories: [0, 11]   # 0 = ignored regions, 11 = others
-
-# Each machine is detected automatically (WSL counts as local). Set SKYSCOUT_PROFILE=colab|server|local to force one.
-# data_dir (optional) = where the dataset is extracted, otherwise downloads/VisDrone
-# epochs (optional) = per-machine epochs by experiment name or family, otherwise the values below
-# cooldown (optional) = breaks between epochs, remove it to train without breaks
+# Machines, detected automatically (WSL counts as local). Set SKYSCOUT_PROFILE=colab|server|local to force one.
+# data_dir (optional): where the dataset is extracted, otherwise downloads/VisDrone
+# epochs (optional): per-machine epochs by experiment name or family, otherwise the values below
+# cooldown (optional): breaks between epochs, remove it to train without breaks
 # Recommended: if you get an out-of-memory error, lower the batch for that input size.
 profiles:
   colab:
@@ -36,6 +27,34 @@ profiles:
     # Breaks at epoch ends so the machine can cool down: every N minutes of training, or early when the GPU is too hot
     cooldown: {every_minutes: 60, pause_minutes: 10, max_gpu_temp: 85, resume_gpu_temp: 60}
     device_label: local GPU   # saved instead of the exact GPU model, so public results do not name the machine
+
+dataset:
+  base_url: https://github.com/ultralytics/assets/releases/download/v0.0.0
+  splits:
+    train: VisDrone2019-DET-train
+    val: VisDrone2019-DET-val
+    test: VisDrone2019-DET-test-dev
+  names: [pedestrian, people, bicycle, car, van, truck, tricycle, awning-tricycle, bus, motor]
+  drop_categories: [0, 11]   # 0 = ignored regions, 11 = others
+
+# Runs in this order. The three D-FINE setups must finish before any 'best' run.
+# setup: frozen = train only encoder and decoder, full = train everything, llrd = full with layer-wise lr decay
+# setup: best = whichever of dfine_setup_compare has the highest val mAP50-95
+# run_on limits where a run starts, the others print a recommendation instead
+experiments:
+  yolo11s_640:      {family: yolo, weights: yolo11s.pt, imgsz: 640}
+  yolo26s_640:      {family: yolo, weights: yolo26s.pt, imgsz: 640}
+  dfine_frozen_640: {family: dfine, setup: frozen, imgsz: 640}
+  dfine_full_640:   {family: dfine, setup: full, imgsz: 640}
+  dfine_llrd_640:   {family: dfine, setup: llrd, imgsz: 640}
+  dfine_best_long_640: {family: dfine, setup: best, init_from: best, imgsz: 640, epochs: 40, overrides: {lr: 0.00005}}
+  dfine_best_25:    {family: dfine, setup: best, imgsz: 640, fraction: 0.25}
+  dfine_best_50:    {family: dfine, setup: best, imgsz: 640, fraction: 0.5}
+  yolo11s_1024:     {family: yolo, weights: yolo11s.pt, imgsz: 1024, run_on: [server]}
+  yolo26s_1024:     {family: yolo, weights: yolo26s.pt, imgsz: 1024, run_on: [server]}
+  dfine_best_1024:  {family: dfine, setup: best, imgsz: 1024, run_on: [server]}
+
+dfine_setup_compare: [dfine_frozen_640, dfine_full_640, dfine_llrd_640]
 
 # Ultralytics training arguments (passed straight to model.train)
 yolo:
@@ -72,25 +91,6 @@ dfine:
   val_images: 300       # images used for val loss each epoch
   jit_compile: false
 
-# Order matters: the three D-FINE setups must finish before any 'best' run.
-# setup: frozen = train only encoder and decoder, full = train everything, llrd = full with layer-wise lr decay
-# setup: best = whichever of dfine_setup_compare has the highest val mAP50-95
-# run_on limits where a run starts, the others print a recommendation instead
-experiments:
-  yolo11s_640:      {family: yolo, weights: yolo11s.pt, imgsz: 640}
-  yolo26s_640:      {family: yolo, weights: yolo26s.pt, imgsz: 640}
-  dfine_frozen_640: {family: dfine, setup: frozen, imgsz: 640}
-  dfine_full_640:   {family: dfine, setup: full, imgsz: 640}
-  dfine_llrd_640:   {family: dfine, setup: llrd, imgsz: 640}
-  dfine_best_long_640: {family: dfine, setup: best, init_from: best, imgsz: 640, epochs: 40, overrides: {lr: 0.00005}}
-  dfine_best_25:    {family: dfine, setup: best, imgsz: 640, fraction: 0.25}
-  dfine_best_50:    {family: dfine, setup: best, imgsz: 640, fraction: 0.5}
-  yolo11s_1024:     {family: yolo, weights: yolo11s.pt, imgsz: 1024, run_on: [server]}
-  yolo26s_1024:     {family: yolo, weights: yolo26s.pt, imgsz: 1024, run_on: [server]}
-  dfine_best_1024:  {family: dfine, setup: best, imgsz: 1024, run_on: [server]}
-
-dfine_setup_compare: [dfine_frozen_640, dfine_full_640, dfine_llrd_640]
-
 evaluation:
   splits: [val, test]
   report_split: test
@@ -115,33 +115,35 @@ sahi:
   merge_iou: 0.6
   batch: 4
 
-# 'best' = the best D-FINE setup at 30 epochs (picked on val mAP50-95)
+# 'best' = the best D-FINE setup (picked on val mAP50-95)
 report:
   main_models: {yolo11s_640: YOLO11s (baseline), yolo26s_640: YOLO26s (newest YOLO), dfine_best_long_640: D-FINE (fine-tuned)}
   data_efficiency: {25: dfine_best_25, 50: dfine_best_50, 100: best}
-  compare_images: 6           # python skyscout.py compare: busy test images, one per scene
-  compare_min_objects: 40
   input_size_pairs:
     - [yolo11s_640, yolo11s_1024]
     - [yolo26s_640, yolo26s_1024]
     - [best, dfine_best_1024]
+  compare_images: 6           # python skyscout.py compare: busy test images, one per scene
+  compare_min_objects: 40
 
 demo:
   conf: 0.3             # fallback only, each model starts at its saved best-F1 confidence
   server_port: 7860
+  # Video tab
   video_max_frames: 300   # Recommended: keep demo videos short, longer clips are cut here
   video_stride: 1         # 2 = run on every second frame
   video_max_width: 1280   # output video width, detection still runs on the full frame
-  clip_frames: 60         # sample clip made from one VisDrone test-dev sequence
-  clip_fps: 2
-  samples_clip_width: 960   # smaller copy of the clip saved in samples/ (kept in git)
-  # Real video clips from VisDrone2019-VID (python skyscout.py videos)
+  # Sample clips in samples/ (python skyscout.py videos), real video from VisDrone2019-VID
   video_clips: 3
   clip_seconds: 10
   clip_source_fps: 30
   samples_clip_fps: 15
-  pack_models: [yolo11s_640, yolo26s_640, dfine_best_long_640]   # python skyscout.py pack
-  # Trained demo models on the GitHub release, used by fetch_models() when models/ is empty
+  samples_clip_width: 960
+  sample_video_urls: []   # optional extra .mp4 links, saved to downloads/samples
+  # Fallback clip from VisDrone-DET test-dev photos, only when samples/ has no clips
+  clip_frames: 60
+  clip_fps: 2
+  # Shared models (python skyscout.py pack), used by fetch_models() when models/ is empty
+  pack_models: [yolo11s_640, yolo26s_640, dfine_best_long_640]
   models_url: https://github.com/fnmoral/skyscout-small-object-detection-yolo-vs-dfine-visdrone/releases/download/models-v1/skyscout_models.zip
   models_sha256: dfb347ce06074d6f55a812b0dd9230ef1dd28900cdefb9390f84c5de268021a2   # zip is only unpacked if it matches
-  sample_video_urls: []   # optional extra .mp4 links, saved to downloads/samples
