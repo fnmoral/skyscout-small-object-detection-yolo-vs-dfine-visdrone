@@ -141,6 +141,16 @@ def write_json(path, data):
     write_text(path, json.dumps(data, indent=2, default=_json_default))
 
 
+def append_csv(path, row):
+    '''Add one row to a csv file, writing the header first if the file is new.'''
+    new = not Path(path).exists()
+    with open(path, 'a', newline='', encoding='utf-8') as f:
+        w = csv.DictWriter(f, fieldnames=list(row))
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
 def log(msg):
     line = f'[{now()}] [{PROFILE}] {msg}'
     print(line)
@@ -741,12 +751,18 @@ def train_yolo(name, redo=False):
     args = yolo_args(e)
     save_run_config(name, args)
     last, best = run_dir / 'weights' / 'last.pt', run_dir / 'weights' / 'best.pt'
-    step = f'train_{name}'
+    step, clock = f'train_{name}', {}
+
+    def on_epoch_start(tr):
+        clock['t0'] = time.perf_counter()
 
     def on_epoch(tr):
         # Ultralytics calls this once more after the final validation of best.pt, skip that one
         if tr.epoch + 1 > tr.epochs:
             return
+        # epoch time with validation, taken before any cooldown break
+        if 't0' in clock:
+            append_csv(run_dir / 'epoch_times.csv', {'epoch': tr.epoch + 1, 'epoch_time_s': round(time.perf_counter() - clock['t0'], 1)})
         progress(step, epoch=tr.epoch + 1, epochs=tr.epochs, peak_mem_gb=progress_peak_mem(step, 'yolo'),
                  val_map50_95=round(float((tr.metrics or {}).get('metrics/mAP50-95(B)', 0)), 4))
         # last.pt is already saved when this callback runs
@@ -757,10 +773,12 @@ def train_yolo(name, redo=False):
         log(f'{name}: resuming from {rel(last)}')
         patch_yolo_ckpt(last, {k: args[k] for k in ('data', 'project', 'name', 'workers')})
         model = YOLO(str(last))
+        model.add_callback('on_train_epoch_start', on_epoch_start)
         model.add_callback('on_fit_epoch_end', on_epoch)
         model.train(resume=True, batch=args['batch'], device=args['device'], workers=args['workers'])
     elif state == 'missing':
         model = YOLO(str(yolo_weights(e['weights'])))
+        model.add_callback('on_train_epoch_start', on_epoch_start)
         model.add_callback('on_fit_epoch_end', on_epoch)
         model.train(**args)
     MODELS.mkdir(parents=True, exist_ok=True)
@@ -1816,9 +1834,9 @@ def plot_training_curves():
     '''Val mAP per epoch for YOLO and train/val loss per epoch for D-FINE, read from runs/.'''
     import pandas as pd
     yolo = {n: RUNS / n / 'results.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'yolo'}
-    yolo = {n: p for n, p in yolo.items() if p.exists() and 'fraction' not in CFG['experiments'][n]}
+    yolo = {n: p for n, p in yolo.items() if has_rows(p) and 'fraction' not in CFG['experiments'][n]}
     dfine = {n: RUNS / n / 'history.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'dfine'}
-    dfine = {n: p for n, p in dfine.items() if p.exists() and 'fraction' not in CFG['experiments'][n]}
+    dfine = {n: p for n, p in dfine.items() if has_rows(p) and 'fraction' not in CFG['experiments'][n]}
     if not yolo and not dfine:
         return None
     plt = _plt()
@@ -1845,6 +1863,147 @@ def plot_training_curves():
         if ax.lines:
             ax.legend(fontsize=7)
     return _save(fig, PLOTS / 'training_curves.png')
+
+
+def has_rows(path):
+    '''True if a training log csv has at least one epoch (a run that just started has an empty file).'''
+    return Path(path).exists() and len(Path(path).read_text().strip().splitlines()) > 1
+
+
+def train_images(name):
+    '''Training images per epoch of a run (share of the training set).'''
+    try:
+        return round(len(load_coco('train')['images']) * CFG['experiments'][name].get('fraction', 1.0))
+    except Exception:
+        return None
+
+
+def epoch_table(name):
+    '''Per-epoch stats of one run from runs/: val scores, epoch time without breaks, cumulative hours and compute.
+    Epochs, hours and compute continue from the runs it was warm-started from.'''
+    import pandas as pd
+    e, split = experiment(name), CFG['evaluation']['report_split']
+    m = metrics_for(name, split) or metrics_for(name, 'val') or {}
+    gflops, imgs = m.get('gflops'), train_images(name)
+    if e['family'] == 'yolo':
+        p = RUNS / name / 'results.csv'
+        if not has_rows(p):
+            return None
+        d = pd.read_csv(p)
+        d.columns = [c.strip() for c in d.columns]
+        t = RUNS / name / 'epoch_times.csv'
+        if t.exists():
+            sec = pd.read_csv(t).drop_duplicates('epoch', keep='last').set_index('epoch')['epoch_time_s'].reindex(d['epoch']).to_numpy()
+        else:
+            # results.csv time is cumulative and includes breaks: take the recorded break time off the longest epochs
+            sec = np.diff(np.concatenate([[0.0], d['time'].to_numpy()]))
+            left, med = float(step_status(f'train_{name}').get('cooldown_s') or 0), float(np.median(sec))
+            for i in np.argsort(-sec):
+                if left <= 0 or sec[i] < 1.5 * med:
+                    break
+                cut = min(sec[i] - med, left)
+                sec[i], left = sec[i] - cut, left - cut
+        out = pd.DataFrame({'epoch': d['epoch'], 'val_map50_95': 100 * d['metrics/mAP50-95(B)'],
+                            'val_map50': 100 * d['metrics/mAP50(B)'], 'epoch_s': sec})
+    else:
+        p = RUNS / name / 'history.csv'
+        if not has_rows(p):
+            return None
+        d = pd.read_csv(p).drop_duplicates('epoch', keep='last')
+        sec = d['epoch_time_s'] + (d['val_map_time_s'].fillna(0) if 'val_map_time_s' in d else 0)
+        out = pd.DataFrame({'epoch': d['epoch'] + 1, 'epoch_s': sec.to_numpy()})
+        for k in ('val_map50_95', 'val_map50', 'val_ap_small'):
+            out[k] = 100 * d[k].to_numpy() if k in d else np.nan
+        out['loss'], out['val_loss'] = d['loss'].to_numpy(), d['val_loss'].to_numpy() if 'val_loss' in d else np.nan
+        if 'peak_mem_gb' in d:
+            out['peak_mem_gb'] = d['peak_mem_gb'].to_numpy()
+    # start after the runs this one continues from
+    base = [metrics_for(b, split) or {} for b in warm_chain(name)]
+    ep0 = sum(int(b.get('epochs_trained') or 0) for b in base)
+    h0 = sum((b.get('train_seconds') or 0) for b in base) / 3600
+    out['epoch'] = out['epoch'] + ep0
+    out['epoch_min'] = out['epoch_s'] / 60
+    out['train_h'] = h0 + out['epoch_s'].cumsum() / 3600
+    if gflops and imgs:
+        # forward + backward is about 3x the forward FLOPs per training image (validation not counted)
+        per_epoch = 3 * gflops * imgs / 1e6
+        out['train_pflops'] = per_epoch * out['epoch']
+        out['tflops_effective'] = per_epoch * 1e3 / out['epoch_s']
+    out['gain'] = out['val_map50_95'].diff()
+    return out.drop(columns='epoch_s').round(3)
+
+
+def write_epoch_tables():
+    '''results/epochs/<exp>.csv for every run with a training log, and a summary table.'''
+    split, rows = CFG['evaluation']['report_split'], []
+    for name in CFG['experiments']:
+        d = epoch_table(name)
+        if d is None or d.empty:
+            continue
+        (RESULTS / 'epochs').mkdir(parents=True, exist_ok=True)
+        d.to_csv(RESULTS / 'epochs' / f'{name}.csv', index=False)
+        v = d['val_map50_95'].dropna()
+        last10 = v.iloc[-1] - v.iloc[-11] if len(v) > 10 else None
+        best = int(d.loc[v.idxmax(), 'epoch']) if len(v) else None
+        cool = sum(float(step_status(f'train_{n}').get('cooldown_s') or 0) for n in warm_chain(name) + [name])
+        rows.append([name, f'{int(d["epoch"].iloc[0])}-{int(d["epoch"].iloc[-1])}',
+                     f'{v.iloc[0]:.2f}' if len(v) else '-', f'{v.max():.2f} (epoch {best})' if len(v) else '-',
+                     f'{last10:+.2f}' if last10 is not None else '-', f'{d["epoch_min"].mean():.1f}',
+                     f'{d["train_h"].iloc[-1]:.2f}', f'{cool / 3600:.2f}',
+                     f'{d["train_pflops"].iloc[-1]:.0f}' if 'train_pflops' in d else '-',
+                     f'{d["tflops_effective"].median():.2f}' if 'tflops_effective' in d else '-',
+                     f'{d["peak_mem_gb"].max():.2f}' if 'peak_mem_gb' in d and d['peak_mem_gb'].notna().any() else '-'])
+    head = ['Run', 'Epochs logged', 'First val mAP@50-95', 'Best val mAP@50-95', 'Gain over last 10 epochs',
+            'Min per epoch', 'Train time (h, no breaks)', 'Breaks (h)', 'Train compute (PFLOPs, est.)', 'Effective TFLOPS',
+            'Peak memory (GB)']
+    return head, rows
+
+
+def plot_training_progress():
+    '''Val mAP@50-95 of the main models by epoch, training hours and training compute, plus the gain per epoch.'''
+    split = CFG['evaluation']['report_split']
+    tabs = {n: epoch_table(n) for n in main_models(split)}
+    tabs = {n: d for n, d in tabs.items() if d is not None and d['val_map50_95'].notna().any()}
+    if not tabs:
+        return None
+    plt = _plt()
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8.5))
+    fig.subplots_adjust(hspace=0.35, top=0.9)
+    panels = [('epoch', 'Epoch'), ('train_h', 'Training hours (no breaks)'), ('train_pflops', 'Training compute (PFLOPs, est.)')]
+    for n, d in tabs.items():
+        color, label = _family_color({'experiment': n}), main_models(split)[n]
+        d = d.dropna(subset=['val_map50_95'])
+        # D-FINE runs it continues from only have their final val score: drawn as points
+        anchors = []
+        for b in warm_chain(n):
+            mb, tb = metrics_for(b, 'val'), epoch_table(b)
+            if mb:
+                ep = int(sum(int((metrics_for(c, split) or {}).get('epochs_trained') or 0) for c in warm_chain(b) + [b]))
+                h = sum(((metrics_for(c, split) or {}).get('train_seconds') or 0) for c in warm_chain(b) + [b]) / 3600
+                pf = 3 * (mb.get('gflops') or 0) * (train_images(b) or 0) / 1e6 * ep
+                anchors.append({'epoch': ep, 'train_h': h, 'train_pflops': pf, 'val_map50_95': 100 * mb['map50_95']})
+        for ax, (key, xlabel) in zip(axes.flat, panels):
+            if key not in d:
+                continue
+            ax.plot(d[key], d['val_map50_95'], color=color, linewidth=2, label=label)
+            if anchors:
+                ax.plot([a[key] for a in anchors], [a['val_map50_95'] for a in anchors], color=color, linestyle='--',
+                        marker='o', markersize=7, markeredgecolor=SURFACE, markeredgewidth=2)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel('Val mAP@50-95 (%)')
+        g = d['val_map50_95'].diff().rolling(3, min_periods=1).mean()
+        axes[1, 1].plot(d['epoch'], g, color=color, linewidth=2, label=label)
+    axes[1, 1].axhline(0, color=MUTED, linewidth=1)
+    axes[1, 1].set_xlabel('Epoch')
+    axes[1, 1].set_ylabel('Change per epoch (points, 3-epoch average)')
+    titles = ['Val mAP by epoch', 'Val mAP by training time', 'Val mAP by training compute', 'Improvement per epoch']
+    for ax, t in zip(axes.flat, titles):
+        ax.set_title(t, loc='left', fontsize=10)
+        if ax.lines:
+            ax.legend(fontsize=8)
+    fig.suptitle('Training progress (dots = final val score of the runs D-FINE continues from; YOLO val from Ultralytics, '
+                 'D-FINE from our evaluator)', x=0.02, ha='left', fontsize=10)
+    return _save(fig, PLOTS / 'training_progress.png')
 
 
 def plot_setups():
@@ -2029,6 +2188,12 @@ COST_NOTE = ('Weights = parameters x 4 bytes (FP32). FPS = 1000 / latency at bat
              'GPU memory allocated while training (newer runs only). Train times from different GPUs are not directly comparable.')
 
 
+PROGRESS_NOTE = ('From the training logs in runs/ (per-epoch tables in results/epochs/). Epochs, hours and compute include '
+                 'the runs a warm-started run continues from. Times exclude cooldown breaks. Train compute = 3 x forward '
+                 'GFLOPs x training images x epochs (forward + backward, validation not counted); effective TFLOPS = that '
+                 'compute per epoch / epoch time, a rough measure of how busy training kept the GPU.')
+
+
 def cost_table(rows, order):
     '''Inference and training cost of every model (non-SAHI rows, SAHI only adds its latency).'''
     try:
@@ -2037,18 +2202,21 @@ def cost_table(rows, order):
         n_train = None
     sahi_lat = {m['experiment']: m['latency_ms']['total'] for m in rows if m['sahi']}
     head = ['Model', 'Params (M)', 'Weights (MB)', 'GFLOPs', 'Latency (ms)', 'FPS', 'SAHI latency (ms)', 'Train images',
-            'Epochs', 'Train time (h)', 'Min per epoch', 'Train images/s', 'Peak train memory (GB)', 'Train GPU']
+            'Epochs', 'Train time (h)', 'Min per epoch', 'Train images/s', 'Train compute (PFLOPs, est.)',
+            'Peak train memory (GB)', 'Train GPU']
     out = []
     for m in sorted((r for r in rows if not r['sahi']), key=lambda r: order.index(r['experiment'])):
         lat, secs, ep = m['latency_ms']['total'], m.get('own_seconds'), m.get('own_epochs')
         imgs = round(n_train * CFG['experiments'][m['experiment']].get('fraction', 1.0)) if n_train else None
         ep_n = int(ep) if str(ep).isdigit() else None
+        all_ep = sum(int(x) for x in str(m.get('epochs_trained') or 0).split('+') if x.isdigit())
+        pf = 3 * m['gflops'] * imgs * all_ep / 1e6 if m.get('gflops') and imgs else None
         out.append([m['experiment'], f'{m["params"] / 1e6:.1f}', f'{m["params"] * 4 / 1e6:.0f}',
                     f'{m["gflops"]:.1f}' if m.get('gflops') else 'n/a', f'{lat:.1f}', f'{1000 / lat:.1f}' if lat else '-',
                     f'{sahi_lat[m["experiment"]]:.1f}' if m['experiment'] in sahi_lat else '-', imgs or '-',
                     m.get('epochs_trained') or '-', f'{(m.get("train_seconds") or 0) / 3600:.2f}' if secs else '-',
                     f'{secs / ep_n / 60:.1f}' if secs and ep_n else '-',
-                    f'{imgs * ep_n / secs:.1f}' if secs and ep_n and imgs else '-',
+                    f'{imgs * ep_n / secs:.1f}' if secs and ep_n and imgs else '-', f'{pf:.0f}' if pf else '-',
                     m.get('peak_mem_gb') or '-', m.get('train_gpu') or '-'])
     return head, out
 
@@ -2099,14 +2267,19 @@ def make_report():
     gpus = sorted({m['gpu'] for m in rows})
     note = '' if len(gpus) == 1 else (' Recommended: run `python skyscout.py latency` on one machine so every '
                                       'latency comes from the same GPU.')
+    prog_head, prog = write_epoch_tables()
+    prog_md = ['| ' + ' | '.join(prog_head) + ' |', '|' + '---|' * len(prog_head)] + ['| ' + ' | '.join(map(str, r)) + ' |' for r in prog]
+    with open(RESULTS / 'training_progress.csv', 'w', newline='', encoding='utf-8') as f:
+        csv.writer(f).writerows([prog_head] + prog)
     figs = [p for p in (plot_main_metrics(), plot_costs(rows), plot_per_class(), plot_map_vs_latency(rows),
-                        plot_training_curves(), plot_setups(), plot_input_size(), plot_sahi(), plot_data_efficiency(),
+                        plot_training_curves(), plot_training_progress(), plot_setups(), plot_input_size(), plot_sahi(), plot_data_efficiency(),
                         plot_quality(split), plot_samples(split)) if p]
     text = (f'### SkyScout results\n\nAll models scored on the VisDrone-DET **{split}** split with the same evaluation code. '
             f'Latency measured with batch 1 on: {", ".join(gpus)}.{note} Train time is wall time summed over all sessions, '
             f'so it depends on the machine each run used. Runs that continue from another run (like the long D-FINE run) '
             f'show epochs as setup + extra, and their train time includes the setup run.\n\n#### Comparison\n\n' + '\n'.join(md) + '\n\n'
             + '#### Computation cost\n\n' + COST_NOTE + '\n\n' + '\n'.join(cost_md) + '\n\n'
+            + '#### Training progress\n\n' + PROGRESS_NOTE + '\n\n' + '\n'.join(prog_md) + '\n\n'
             + ''.join(f'![{p.stem}](plots/{p.name})\n\n' for p in figs)
             + '#### Per-model details\n\n' + ''.join(f'- [{m["experiment"]}{" + SAHI" if m["sahi"] else ""}]'
                                                    f'({rel(eval_dir(m["experiment"], split, m["sahi"]) / "report.md")[len("results/"):]})\n' for m in rows))
