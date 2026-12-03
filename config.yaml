@@ -41,6 +41,7 @@ dataset:
 # setup: frozen = train only encoder and decoder, full = train everything, llrd = full with layer-wise lr decay
 # setup: best = whichever of dfine_setup_compare has the highest val mAP50-95
 # run_on limits where a run starts, the others print a recommendation instead
+# fraction: share of the training images, the same random images for every model (seeded)
 experiments:
   yolo11s_640:      {family: yolo, weights: yolo11s.pt, imgsz: 640}
   yolo26s_640:      {family: yolo, weights: yolo26s.pt, imgsz: 640}
@@ -48,8 +49,15 @@ experiments:
   dfine_full_640:   {family: dfine, setup: full, imgsz: 640}
   dfine_llrd_640:   {family: dfine, setup: llrd, imgsz: 640}
   dfine_best_long_640: {family: dfine, setup: best, init_from: best, imgsz: 640, epochs: 40, overrides: {lr: 0.00005}}
+  # Recommended: 30 more epochs from the long run, DETR-family models need long schedules (YOLO had levelled off at 50)
+  dfine_best_xl_640: {family: dfine, setup: best, init_from: dfine_best_long_640, imgsz: 640, epochs: 30, overrides: {lr: 0.00005}}
   dfine_best_25:    {family: dfine, setup: best, imgsz: 640, fraction: 0.25}
   dfine_best_50:    {family: dfine, setup: best, imgsz: 640, fraction: 0.5}
+  # same epochs as the full-data YOLO runs, so only the amount of data changes
+  yolo11s_25:       {family: yolo, weights: yolo11s.pt, imgsz: 640, fraction: 0.25, epochs: 50}
+  yolo11s_50:       {family: yolo, weights: yolo11s.pt, imgsz: 640, fraction: 0.5, epochs: 50}
+  yolo26s_25:       {family: yolo, weights: yolo26s.pt, imgsz: 640, fraction: 0.25, epochs: 50}
+  yolo26s_50:       {family: yolo, weights: yolo26s.pt, imgsz: 640, fraction: 0.5, epochs: 50}
   yolo11s_1024:     {family: yolo, weights: yolo11s.pt, imgsz: 1024, run_on: [server]}
   yolo26s_1024:     {family: yolo, weights: yolo26s.pt, imgsz: 1024, run_on: [server]}
   dfine_best_1024:  {family: dfine, setup: best, imgsz: 1024, run_on: [server]}
@@ -89,6 +97,7 @@ dfine:
   min_box_px: 1         # drop boxes smaller than this after resizing
   hflip: 0.5
   val_images: 300       # images used for val loss each epoch
+  val_map_images: 0     # val mAP after every epoch (like YOLO): 0 = all val images, null = off
   jit_compile: false
 
 evaluation:
@@ -108,7 +117,7 @@ evaluation:
 
 # SAHI tiled inference: overlapping tiles, detect on each, merge with NMS
 sahi:
-  experiments: [yolo11s_640, yolo26s_640, dfine_best_long_640]
+  experiments: [yolo11s_640, yolo26s_640, dfine_best_long_640, dfine_best_xl_640]
   tile: 640
   overlap: 0.25
   include_full_image: true
@@ -117,8 +126,13 @@ sahi:
 
 # 'best' = the best D-FINE setup (picked on val mAP50-95)
 report:
-  main_models: {yolo11s_640: YOLO11s (baseline), yolo26s_640: YOLO26s (newest YOLO), dfine_best_long_640: D-FINE (fine-tuned)}
-  data_efficiency: {25: dfine_best_25, 50: dfine_best_50, 100: best}
+  # an unfinished run falls back to the run it continues from (dfine_best_xl_640 -> dfine_best_long_640)
+  main_models: {yolo11s_640: YOLO11s (baseline), yolo26s_640: YOLO26s (newest YOLO), dfine_best_xl_640: D-FINE (fine-tuned)}
+  # share of the training set (%) -> experiment, one line per model in the plot
+  data_efficiency:
+    YOLO11s: {25: yolo11s_25, 50: yolo11s_50, 100: yolo11s_640}
+    YOLO26s: {25: yolo26s_25, 50: yolo26s_50, 100: yolo26s_640}
+    D-FINE: {25: dfine_best_25, 50: dfine_best_50, 100: best}
   input_size_pairs:
     - [yolo11s_640, yolo11s_1024]
     - [yolo26s_640, yolo26s_1024]

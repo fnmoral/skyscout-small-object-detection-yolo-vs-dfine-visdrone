@@ -18,6 +18,21 @@ All models scored on the VisDrone-DET **test** split with the same evaluation co
 | dfine_best_25 | full | 640 | 17.80 | 10.36 | 5.37 | 26.05 | 27.22 | 26.62 | 10.3 | 27.1 | 138.9 | 0.4 | 6 | 0.88 | local GPU |
 | dfine_best_50 | full | 640 | 22.15 | 12.94 | 6.74 | 29.64 | 31.67 | 30.62 | 10.3 | 27.1 | 137.6 | 0.3 | 6 | 1.55 | local GPU |
 
+#### Computation cost
+
+Weights = parameters x 4 bytes (FP32). FPS = 1000 / latency at batch 1. Epochs and train time include the runs a warm-started run continues from; min per epoch and images/s use only its own epochs. Time per epoch includes validation, cooldown breaks excluded. Images/s = training images x epochs / train time. Peak memory = largest GPU memory allocated while training (newer runs only). Train times from different GPUs are not directly comparable.
+
+| Model | Params (M) | Weights (MB) | GFLOPs | Latency (ms) | FPS | SAHI latency (ms) | Train images | Epochs | Train time (h) | Min per epoch | Train images/s | Peak train memory (GB) | Train GPU |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| yolo11s_640 | 9.4 | 38 | 21.7 | 21.7 | 46.1 | 85.8 | 6471 | 50 | 1.25 | 1.5 | 71.8 | - | local GPU |
+| yolo26s_640 | 10.0 | 40 | 22.8 | 24.1 | 41.4 | 89.1 | 6471 | 50 | 1.60 | 1.9 | 56.1 | - | local GPU |
+| dfine_frozen_640 | 10.3 | 41 | 27.1 | 135.1 | 7.4 | - | 6471 | 6 | 1.86 | 18.6 | 5.8 | - | local GPU |
+| dfine_full_640 | 10.3 | 41 | 27.1 | 137.1 | 7.3 | - | 6471 | 6 | 2.51 | 25.1 | 4.3 | - | local GPU |
+| dfine_llrd_640 | 10.3 | 41 | 27.1 | 138.1 | 7.2 | - | 6471 | 6 | 2.52 | 25.2 | 4.3 | - | local GPU |
+| dfine_best_long_640 | 10.3 | 41 | 27.1 | 138.5 | 7.2 | 413.9 | 6471 | 6+10 | 6.90 | 26.3 | 4.1 | - | local GPU |
+| dfine_best_25 | 10.3 | 41 | 27.1 | 138.9 | 7.2 | - | 1618 | 6 | 0.88 | 8.8 | 3.1 | - | local GPU |
+| dfine_best_50 | 10.3 | 41 | 27.1 | 137.6 | 7.3 | - | 3236 | 6 | 1.55 | 15.5 | 3.5 | - | local GPU |
+
 ![main_metrics](plots/main_metrics.png)
 
 ![compute_cost](plots/compute_cost.png)

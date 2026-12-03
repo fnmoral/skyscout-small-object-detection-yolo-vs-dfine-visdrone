@@ -238,6 +238,18 @@ def gpu_temp():
         return None
 
 
+def peak_gpu_mem(family):
+    '''Peak GPU memory (GB) allocated by this process so far, None on CPU.'''
+    try:
+        if family == 'yolo':
+            import torch
+            return round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else None
+        import tensorflow as tf
+        return round(tf.config.experimental.get_memory_info('GPU:0')['peak'] / 1e9, 2)
+    except Exception:
+        return None
+
+
 # Progress tracking: one small json per step, so folders from different machines merge cleanly
 
 def step_status(name):
@@ -288,6 +300,12 @@ def progress(name, **info):
     '''Heartbeat (epoch, loss, elapsed time) while a step runs through run_step.'''
     if name in _ACTIVE:
         mark(name, 'running', quiet=True, **info)
+
+
+def progress_peak_mem(name, family):
+    '''Highest peak GPU memory over all sessions of a training step, kept in its progress json.'''
+    peaks = [p for p in (step_status(name).get('peak_mem_gb'), peak_gpu_mem(family)) if p]
+    return max(peaks) if peaks else None
 
 
 _COOL = {}
@@ -426,6 +444,26 @@ def warm_start(name):
     '''Experiment whose fine-tuned weights this one continues from (init_from), or None.'''
     init = CFG['experiments'][name].get('init_from')
     return resolve_name(init) if init else None
+
+
+def warm_chain(name):
+    '''All runs this one continues from, oldest first (e.g. dfine_full_640, dfine_best_long_640).'''
+    chain, n = [], warm_start(name)
+    while n:
+        chain.insert(0, n)
+        n = warm_start(n)
+    return chain
+
+
+def chain_totals(name, split):
+    '''Train seconds and epochs summed over a run and every run it continues from, plus its own share.'''
+    ms = [metrics_for(n, split) for n in warm_chain(name) + [name]]
+    if not all(ms):
+        return None
+    own = ms[-1]
+    return {'train_seconds': sum(m.get('train_seconds') or 0 for m in ms),
+            'epochs': '+'.join(str(m.get('epochs_trained')) for m in ms),
+            'own_seconds': own.get('train_seconds'), 'own_epochs': own.get('epochs_trained')}
 
 
 def best_conf(name, split=None):
@@ -567,11 +605,18 @@ def convert_split(sdir):
     write_json(sdir / 'coco.json', {'images': images, 'annotations': anns, 'categories': cats})
 
 
-def data_yaml():
+def data_yaml(fraction=1.0):
+    '''Ultralytics data file. fraction < 1 trains on the same random images as D-FINE (listed in a txt file).'''
     s = CFG['dataset']['splits']
     d = {'path': data_dir().as_posix(), 'names': dict(enumerate(NAMES))}
     d.update({k: f'{v}/images' for k, v in s.items()})
     path = data_dir() / 'skyscout_data.yaml'
+    if fraction < 1.0:
+        pct = round(100 * fraction)
+        ims = train_subset(load_coco('train')['images'], fraction, np.random.default_rng(CFG['seed']))
+        lst = data_dir() / f'train_{pct}.txt'
+        write_text(lst, ''.join((split_dir('train') / 'images' / im['file_name']).as_posix() + '\n' for im in ims))
+        d['train'], path = lst.name, data_dir() / f'skyscout_data_{pct}.yaml'
     write_text(path, yaml.safe_dump(d, sort_keys=False))
     return path
 
@@ -585,6 +630,14 @@ def load_coco(split):
             prepare_dataset()
         _COCO[split] = read_json(path)
     return _COCO[split]
+
+
+def train_subset(ims, fraction, rng):
+    '''Random share of the images. The seeded rng's first draw, so YOLO and D-FINE get the same images.'''
+    if fraction >= 1.0:
+        return ims
+    keep = set(rng.choice(len(ims), int(round(len(ims) * fraction)), replace=False).tolist())
+    return [im for i, im in enumerate(ims) if i in keep]
 
 
 def gt_by_image(coco):
@@ -665,10 +718,11 @@ def patch_yolo_ckpt(last, updates):
 
 
 def yolo_args(e):
-    hp = {**CFG['yolo'], **e.get('overrides', {})}
-    hp.update({k: e[k] for k in ('fraction',) if k in e}, epochs=epochs_for(e))
+    hp = {**CFG['yolo'], **e.get('overrides', {}), 'epochs': epochs_for(e)}
     imgsz = e['imgsz']
-    return {**hp, 'data': str(prepare_dataset()), 'imgsz': imgsz, 'batch': batch_for('yolo', imgsz),
+    prepare_dataset()
+    # Ultralytics' own fraction keeps the first images (sorted by scene), so the subset comes from data_yaml
+    return {**hp, 'data': str(data_yaml(e.get('fraction', 1.0))), 'imgsz': imgsz, 'batch': batch_for('yolo', imgsz),
             'workers': PROF['workers'], 'device': torch_device(), 'project': str(RUNS), 'name': e['name'],
             'exist_ok': True, 'seed': CFG['seed']}
 
@@ -693,7 +747,7 @@ def train_yolo(name, redo=False):
         # Ultralytics calls this once more after the final validation of best.pt, skip that one
         if tr.epoch + 1 > tr.epochs:
             return
-        progress(step, epoch=tr.epoch + 1, epochs=tr.epochs,
+        progress(step, epoch=tr.epoch + 1, epochs=tr.epochs, peak_mem_gb=progress_peak_mem(step, 'yolo'),
                  val_map50_95=round(float((tr.metrics or {}).get('metrics/mAP50-95(B)', 0)), 4))
         # last.pt is already saved when this callback runs
         cool_down(step)
@@ -715,7 +769,7 @@ def train_yolo(name, redo=False):
     trained = max(len(hist.read_text().strip().splitlines()) - 1, 0) if hist.exists() else None
     write_json(MODELS / f'{name}.json', {'experiment': name, 'family': 'yolo', 'imgsz': e['imgsz'], 'epochs': args['epochs'],
                                          'epochs_trained': trained, 'batch': args['batch'], 'train_seconds': step_elapsed(step),
-                                         'gpu': device_name('yolo'), 'profile': PROFILE, 'saved': now()})
+                                         'peak_mem_gb': step_status(step).get('peak_mem_gb'), 'gpu': device_name('yolo'), 'profile': PROFILE, 'saved': now()})
     log(f'{name}: saved fine-tuned model to {rel(final)}')
     return final
 
@@ -935,10 +989,7 @@ def dfine_arrays(split, imgsz, fraction=1.0, limit=None):
     by_img = defaultdict(list)
     for a in coco['annotations']:
         by_img[a['image_id']].append(a)
-    ims = coco['images']
-    if fraction < 1.0:
-        keep = set(rng.choice(len(ims), int(round(len(ims) * fraction)), replace=False).tolist())
-        ims = [im for i, im in enumerate(ims) if i in keep]
+    ims = train_subset(coco['images'], fraction, rng)
     if limit:
         ims = ims[:limit]
     m, paths, boxes, labels = hp['max_boxes'], [], [], []
@@ -1026,6 +1077,11 @@ def _dfine_prepare(name):
     init = e.get('init_from')
     if init:
         src = source if init == 'best' else init
+        if not model_path(src).exists():
+            # e.g. a fresh Colab copy: the shared release zip holds the long D-FINE run
+            fetch_models()
+        if not model_path(src).exists():
+            raise FileNotFoundError(f'{name} starts from {rel(model_path(src))}. Recommended: train {src} first or copy it into models/')
         with warnings.catch_warnings():
             warnings.filterwarnings('ignore', message='Skipping variable loading for optimizer')
             det.load_weights(str(model_path(src)))
@@ -1035,6 +1091,26 @@ def _dfine_prepare(name):
     params = {**hp, 'setup': setup, 'setup_from': source, 'init_from': init, 'imgsz': imgsz, 'epochs': epochs,
               'batch': batch, 'steps_per_epoch': steps, 'fraction': e.get('fraction', 1.0)}
     return det, train_ds, val_ds, params
+
+
+def dfine_val_map(det, imgsz, limit=None, batch=4):
+    '''Val mAP of a D-FINE model during training, same decoding and scoring as evaluate().'''
+    import cv2
+    tf = setup_tf()
+    coco, (scale, offset) = load_coco('val'), dfine_converter()
+    ims = coco['images'][:limit] if limit else coco['images']
+    fwd = tf.function(lambda x: (lambda o: (o['logits'], o['pred_boxes']))(det(x, training=False)))
+    dets, conf, k = {}, CFG['evaluation']['conf'], CFG['evaluation']['max_det']
+    for i in range(0, len(ims), batch):
+        part = ims[i:i + batch]
+        imgs = [read_rgb(split_dir('val') / 'images' / im['file_name']) for im in part]
+        x = np.stack([cv2.resize(im, (imgsz, imgsz), interpolation=cv2.INTER_LINEAR) for im in imgs]).astype('float32')
+        logits, boxes = fwd(tf.constant(x * scale + offset))
+        logits, boxes = logits.numpy(), boxes.numpy()
+        for j, im in enumerate(part):
+            dets[im['id']] = decode_topk(logits[j], boxes[j], (im['height'], im['width']), k, conf)
+    m, _ = coco_metrics(coco, dets)
+    return m
 
 
 def train_dfine(name, redo=False):
@@ -1050,6 +1126,8 @@ def train_dfine(name, redo=False):
     det, train_ds, val_ds, params = _dfine_prepare(name)
     save_run_config(name, params)
     epochs, step = params['epochs'], f'train_{name}'
+    # None = off, 0 = all val images, n = first n val images
+    hp_map = params.get('val_map_images')
 
     class EpochLog(keras.callbacks.Callback):
         # Placed before CSVLogger so the epoch time also lands in history.csv
@@ -1057,11 +1135,18 @@ def train_dfine(name, redo=False):
             self.t0 = time.perf_counter()
 
         def on_epoch_end(self, epoch, logs=None):
-            if logs is not None:
-                logs['epoch_time_s'] = round(time.perf_counter() - self.t0, 1)
-            logs = logs or {}
+            logs = {} if logs is None else logs
+            logs['epoch_time_s'] = round(time.perf_counter() - self.t0, 1)
+            # val mAP every epoch (like YOLO), so both families get the same learning curve
+            if hp_map is not None:
+                t0 = time.perf_counter()
+                vm = dfine_val_map(det, params['imgsz'], hp_map or None)
+                logs.update(val_map50_95=round(vm['map50_95'], 4), val_map50=round(vm['map50'], 4),
+                            val_ap_small=round(vm['ap_small'], 4), val_map_time_s=round(time.perf_counter() - t0, 1))
+            logs['peak_mem_gb'] = progress_peak_mem(step, 'dfine')
             progress(step, epoch=epoch + 1, epochs=epochs, loss=float(logs.get('loss', 0)),
-                     val_loss=float(logs.get('val_loss', 0)))
+                     val_loss=float(logs.get('val_loss', 0)), val_map50_95=logs.get('val_map50_95'),
+                     peak_mem_gb=logs['peak_mem_gb'])
             # BackupAndRestore runs first, so the epoch is saved before any break
             cool_down(step)
 
@@ -1079,7 +1164,7 @@ def train_dfine(name, redo=False):
     write_json(MODELS / f'{name}.json', {'experiment': name, 'family': 'dfine', 'imgsz': params['imgsz'],
                                           'setup': params['setup'], 'setup_from': params['setup_from'],
                                           'epochs': epochs, 'batch': params['batch'], 'train_seconds': step_elapsed(step),
-                                          'gpu': device_name('dfine'), 'profile': PROFILE, 'preset': CFG['dfine']['preset'], 'saved': now()})
+                                          'peak_mem_gb': step_status(step).get('peak_mem_gb'), 'gpu': device_name('dfine'), 'profile': PROFILE, 'preset': CFG['dfine']['preset'], 'saved': now()})
     log(f'{name}: saved fine-tuned model to {rel(final)}')
     del det
     keras.backend.clear_session()
@@ -1486,6 +1571,7 @@ def evaluate(name, split=None, sahi=False, redo=False):
         'latency_ms': {k: float(np.mean([t.get(k, 0.0) for t in times])) for k in ('preprocess', 'inference', 'postprocess', 'total')},
         'eval_seconds': round(eval_seconds, 1), 'train_seconds': meta.get('train_seconds'),
         'train_gpu': meta.get('gpu'), 'epochs_trained': meta.get('epochs_trained', meta.get('epochs')),
+        'peak_mem_gb': meta.get('peak_mem_gb'),
         'per_class': per_class, 'confusion': confusion_matrix(gts, dets),
     })
     m['samples'] = {str(i): [dets[i][0], dets[i][1], dets[i][2]] for i in sample_ids(split) if i in dets}
@@ -1628,9 +1714,11 @@ def main_models(split=None):
     out = {}
     for name, label in CFG['report']['main_models'].items():
         name = resolve_name(name)
-        if name == 'dfine_best_long_640' and not metrics_for(name, split):
-            name = best_dfine()
-        if name and metrics_for(name, split):
+        # a longer run that is not finished yet falls back to the run it continues from
+        chain = warm_chain(name) if name else []
+        while name and not metrics_for(name, split):
+            name = chain.pop() if chain else None
+        if name:
             out[name] = label
     return out
 
@@ -1685,7 +1773,7 @@ def plot_costs(rows):
         ax.set_xticks(range(len(mm)), [n.split('_')[0] for n in mm])
         ax.set_title(title, loc='left', fontsize=10)
     gpus = sorted({by_name[n]['gpu'] for n in mm})
-    warm = [n for n in mm if warm_start(n)]
+    warm = [n for n in mm if warm_chain(n)]
     extra = f'; {", ".join(n.split("_")[0] for n in warm)} train time includes its setup run' if warm else ''
     fig.suptitle(f'Computation cost (latency on {", ".join(gpus)}, batch 1{extra})', x=0.02, ha='left')
     return _save(fig, PLOTS / 'compute_cost.png')
@@ -1728,7 +1816,7 @@ def plot_training_curves():
     '''Val mAP per epoch for YOLO and train/val loss per epoch for D-FINE, read from runs/.'''
     import pandas as pd
     yolo = {n: RUNS / n / 'results.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'yolo'}
-    yolo = {n: p for n, p in yolo.items() if p.exists()}
+    yolo = {n: p for n, p in yolo.items() if p.exists() and 'fraction' not in CFG['experiments'][n]}
     dfine = {n: RUNS / n / 'history.csv' for n in CFG['experiments'] if experiment(n)['family'] == 'dfine'}
     dfine = {n: p for n, p in dfine.items() if p.exists() and 'fraction' not in CFG['experiments'][n]}
     if not yolo and not dfine:
@@ -1739,14 +1827,15 @@ def plot_training_curves():
         d = pd.read_csv(p)
         d.columns = [c.strip() for c in d.columns]
         axes[0].plot(d['epoch'], 100 * d['metrics/mAP50-95(B)'], color=PALETTE[j], linewidth=2, label=n)
-    axes[0].set_title('YOLO val mAP@50-95 per epoch (%)', loc='left')
+    axes[0].set_title('Val mAP@50-95 per epoch (%)', loc='left')
     axes[0].set_xlabel('Epoch')
     for j, (n, p) in enumerate(dfine.items()):
         d = pd.read_csv(p).drop_duplicates('epoch', keep='last')
-        # a warm-started run is drawn after the epochs of the run it continues from
-        base = warm_start(n)
-        start = len(pd.read_csv(dfine[base]).drop_duplicates('epoch')) if base in dfine else 0
+        # a warm-started run is drawn after the epochs of every run it continues from
+        start = sum(len(pd.read_csv(dfine[b]).drop_duplicates('epoch')) for b in warm_chain(n) if b in dfine)
         ep = d['epoch'] + 1 + start
+        if 'val_map50_95' in d:
+            axes[0].plot(ep, 100 * d['val_map50_95'], color=PALETTE[len(yolo) + j], linewidth=2, label=n)
         axes[1].plot(ep, d['loss'], color=PALETTE[j], linewidth=2, label=f'{n} train')
         if 'val_loss' in d:
             axes[1].plot(ep, d['val_loss'], color=PALETTE[j], linewidth=2, linestyle='--', label=f'{n} val')
@@ -1815,23 +1904,38 @@ def plot_sahi():
 
 
 def plot_data_efficiency():
+    '''Score vs share of the training set, one line per family, plus the share of each family's full-data score.'''
     split = CFG['evaluation']['report_split']
-    pts = sorted((int(k), resolve_name(v)) for k, v in CFG['report']['data_efficiency'].items())
-    pts = [(k, metrics_for(n, split)) for k, n in pts if n]
-    pts = [(k, m) for k, m in pts if m]
-    if len(pts) < 2:
+    lines = {}
+    for label, runs in CFG['report']['data_efficiency'].items():
+        pts = sorted((int(k), metrics_for(resolve_name(v), split) if resolve_name(v) else None, resolve_name(v)) for k, v in runs.items())
+        pts = [(k, m, n) for k, m, n in pts if m]
+        if len(pts) >= 2:
+            lines[label] = pts
+    if not lines:
         return None
     plt = _plt()
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for key, label, color in (('map50_95', 'mAP@50-95', PALETTE[0]), ('ap_small', 'AP small', PALETTE[1])):
-        xs, ys = [k for k, _ in pts], [100 * m[key] for _, m in pts]
-        ax.plot(xs, ys, color=color, linewidth=2, marker='o', markersize=8, markeredgecolor=SURFACE, markeredgewidth=2, label=label)
-        ax.annotate(f'{ys[-1]:.1f}', (xs[-1], ys[-1]), xytext=(6, 0), textcoords='offset points', fontsize=8, color=INK2, va='center')
-    ax.set_xticks([k for k, _ in pts], [f'{k}%' for k, _ in pts])
-    ax.set_xlabel('Share of the training set')
-    ax.set_ylabel('Score (%)')
-    ax.set_title('D-FINE data efficiency', loc='left')
-    ax.legend()
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4))
+    for label, pts in lines.items():
+        color = _family_color({'experiment': pts[-1][2]})
+        full = pts[-1][1] if pts[-1][0] == 100 else None
+        panels = [('map50_95', 1.0), ('ap_small', 1.0), ('map50_95', 'rel')]
+        for ax, (key, mode) in zip(axes, panels):
+            if mode == 'rel' and not full:
+                continue
+            ys = [100 * m[key] / (full[key] if mode == 'rel' else 1.0) for _, m, _ in pts]
+            xs = [k for k, _, _ in pts]
+            ax.plot(xs, ys, color=color, linewidth=2, marker='o', markersize=8, markeredgecolor=SURFACE, markeredgewidth=2, label=label)
+            ax.annotate(f'{ys[0]:.1f}', (xs[0], ys[0]), xytext=(6, -10), textcoords='offset points', fontsize=8, color=INK2)
+            ax.annotate(f'{ys[-1]:.1f}', (xs[-1], ys[-1]), xytext=(6, 0), textcoords='offset points', fontsize=8, color=INK2, va='center')
+    titles = ['mAP@50-95 (%)', 'AP small (%)', 'mAP@50-95 as % of the full-data run']
+    for ax, title in zip(axes, titles):
+        ax.set_xticks([25, 50, 100], ['25%', '50%', '100%'])
+        ax.set_xlabel('Share of the training set')
+        ax.set_title(title, loc='left')
+        if ax.lines:
+            ax.legend(fontsize=8)
+    fig.suptitle('Data efficiency (same random images for every model, same epochs as each full-data run)', x=0.02, ha='left')
     return _save(fig, PLOTS / 'data_efficiency.png')
 
 
@@ -1891,9 +1995,7 @@ def plot_quality(split=None):
 
 
 def plot_samples(split):
-    names = [n for n in CFG['experiments'] if metrics_for(n, split)]
-    dfine = 'dfine_best_long_640' if 'dfine_best_long_640' in names else best_dfine()
-    names = [n for n in names if n in ('yolo11s_640', 'yolo26s_640', dfine)] or names[:3]
+    names = list(main_models(split)) or [n for n in CFG['experiments'] if metrics_for(n, split)][:3]
     ids = sample_ids(split)
     if not names or not ids:
         return None
@@ -1921,6 +2023,36 @@ def plot_samples(split):
     return _save(fig, PLOTS / 'sample_predictions.png')
 
 
+COST_NOTE = ('Weights = parameters x 4 bytes (FP32). FPS = 1000 / latency at batch 1. Epochs and train time include '
+             'the runs a warm-started run continues from; min per epoch and images/s use only its own epochs. Time per epoch '
+             'includes validation, cooldown breaks excluded. Images/s = training images x epochs / train time. Peak memory = largest '
+             'GPU memory allocated while training (newer runs only). Train times from different GPUs are not directly comparable.')
+
+
+def cost_table(rows, order):
+    '''Inference and training cost of every model (non-SAHI rows, SAHI only adds its latency).'''
+    try:
+        n_train = len(load_coco('train')['images'])
+    except Exception:
+        n_train = None
+    sahi_lat = {m['experiment']: m['latency_ms']['total'] for m in rows if m['sahi']}
+    head = ['Model', 'Params (M)', 'Weights (MB)', 'GFLOPs', 'Latency (ms)', 'FPS', 'SAHI latency (ms)', 'Train images',
+            'Epochs', 'Train time (h)', 'Min per epoch', 'Train images/s', 'Peak train memory (GB)', 'Train GPU']
+    out = []
+    for m in sorted((r for r in rows if not r['sahi']), key=lambda r: order.index(r['experiment'])):
+        lat, secs, ep = m['latency_ms']['total'], m.get('own_seconds'), m.get('own_epochs')
+        imgs = round(n_train * CFG['experiments'][m['experiment']].get('fraction', 1.0)) if n_train else None
+        ep_n = int(ep) if str(ep).isdigit() else None
+        out.append([m['experiment'], f'{m["params"] / 1e6:.1f}', f'{m["params"] * 4 / 1e6:.0f}',
+                    f'{m["gflops"]:.1f}' if m.get('gflops') else 'n/a', f'{lat:.1f}', f'{1000 / lat:.1f}' if lat else '-',
+                    f'{sahi_lat[m["experiment"]]:.1f}' if m['experiment'] in sahi_lat else '-', imgs or '-',
+                    m.get('epochs_trained') or '-', f'{(m.get("train_seconds") or 0) / 3600:.2f}' if secs else '-',
+                    f'{secs / ep_n / 60:.1f}' if secs and ep_n else '-',
+                    f'{imgs * ep_n / secs:.1f}' if secs and ep_n and imgs else '-',
+                    m.get('peak_mem_gb') or '-', m.get('train_gpu') or '-'])
+    return head, out
+
+
 def make_report():
     '''Comparison table and plots from every saved metrics.json. Safe to run at any time.'''
     plt = _plt()
@@ -1935,11 +2067,11 @@ def make_report():
                 entry = lat.get(name + ('+sahi' if sahi else ''))
                 if entry:
                     m['latency_ms'], m['gpu'] = entry['latency_ms'], entry['gpu']
-                # A warm-started run also owns the epochs and train time of the run it continued from
-                base = metrics_for(warm_start(name), split) if warm_start(name) else None
-                if base:
-                    m['train_seconds'] = (m.get('train_seconds') or 0) + (base.get('train_seconds') or 0)
-                    m['epochs_trained'] = f'{base.get("epochs_trained")}+{m.get("epochs_trained")}'
+                # A warm-started run also owns the epochs and train time of every run it continued from
+                m['own_seconds'], m['own_epochs'] = m.get('train_seconds'), m.get('epochs_trained')
+                tot = chain_totals(name, split) if warm_chain(name) else None
+                if tot:
+                    m['train_seconds'], m['epochs_trained'] = tot['train_seconds'], tot['epochs']
                 rows.append(m)
     if not rows:
         print('No evaluated models yet. Recommended: run an experiment first')
@@ -1960,6 +2092,10 @@ def make_report():
     md = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(map(str, r)) + ' |' for r in table]
     with open(RESULTS / 'comparison.csv', 'w', newline='', encoding='utf-8') as f:
         csv.writer(f).writerows([head] + table)
+    cost_head, cost = cost_table(rows, order)
+    cost_md = ['| ' + ' | '.join(cost_head) + ' |', '|' + '---|' * len(cost_head)] + ['| ' + ' | '.join(map(str, r)) + ' |' for r in cost]
+    with open(RESULTS / 'compute_cost.csv', 'w', newline='', encoding='utf-8') as f:
+        csv.writer(f).writerows([cost_head] + cost)
     gpus = sorted({m['gpu'] for m in rows})
     note = '' if len(gpus) == 1 else (' Recommended: run `python skyscout.py latency` on one machine so every '
                                       'latency comes from the same GPU.')
@@ -1970,6 +2106,7 @@ def make_report():
             f'Latency measured with batch 1 on: {", ".join(gpus)}.{note} Train time is wall time summed over all sessions, '
             f'so it depends on the machine each run used. Runs that continue from another run (like the long D-FINE run) '
             f'show epochs as setup + extra, and their train time includes the setup run.\n\n#### Comparison\n\n' + '\n'.join(md) + '\n\n'
+            + '#### Computation cost\n\n' + COST_NOTE + '\n\n' + '\n'.join(cost_md) + '\n\n'
             + ''.join(f'![{p.stem}](plots/{p.name})\n\n' for p in figs)
             + '#### Per-model details\n\n' + ''.join(f'- [{m["experiment"]}{" + SAHI" if m["sahi"] else ""}]'
                                                    f'({rel(eval_dir(m["experiment"], split, m["sahi"]) / "report.md")[len("results/"):]})\n' for m in rows))
@@ -2394,8 +2531,22 @@ def detect(runner, img, conf, tiles=False):
 
 
 def demo_label(name):
-    '''Friendly model name in the demo (report labels for the main models).'''
-    return CFG['report']['main_models'].get(name) or name
+    '''Friendly model name in the demo: report label of a main model, or of the run it stands in for.'''
+    for key, label in CFG['report']['main_models'].items():
+        key = resolve_name(key)
+        if key and (name == key or (name in warm_chain(key) and not model_path(key).exists())):
+            return label
+    return name
+
+
+def demo_mains(choices):
+    '''Main models available here, each falling back along its warm-start chain (the shared zip has the long D-FINE run).'''
+    out = []
+    for key in CFG['report']['main_models']:
+        key = resolve_name(key)
+        found = [n for n in ([key] + warm_chain(key)[::-1] if key else []) if n in choices]
+        out += found[:1]
+    return out
 
 
 def short_label(name, sahi=False):
@@ -2418,9 +2569,8 @@ def model_facts(name):
         return None
     entry = read_json(RESULTS / 'latency.json', {}).get(name)
     lat = entry['latency_ms']['total'] if entry else m['latency_ms']['total']
-    train_s = m.get('train_seconds') or 0
-    if warm_start(name):
-        train_s += (metrics_for(warm_start(name), split) or {}).get('train_seconds') or 0
+    tot = chain_totals(name, split) if warm_chain(name) else None
+    train_s = tot['train_seconds'] if tot else m.get('train_seconds') or 0
     return {'mAP@50-95': 100 * m['map50_95'], 'mAP@50': 100 * m['map50'], 'AP small': 100 * m['ap_small'],
             'Precision': 100 * m['precision'], 'Recall': 100 * m['recall'], 'F1': 100 * m['f1'],
             'params': m['params'] / 1e6, 'gflops': m.get('gflops'), 'ms': lat, 'train_h': train_s / 3600,
@@ -2726,7 +2876,7 @@ def launch_demo(name=None, share=None):
     if not choices:
         raise FileNotFoundError('No fine-tuned models yet. Recommended: train at least one experiment first')
     split = CFG['evaluation']['report_split']
-    mains = [n for n in CFG['report']['main_models'] if n in choices]
+    mains = demo_mains(choices)
     default = [name] if name else (mains or choices[:1])
     stride, limit = max(1, dc['video_stride']), dc['video_max_frames']
     RUN, RERUN = '▶ Run selected models', '↻ Re-run fresh'
