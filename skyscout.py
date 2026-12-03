@@ -1,4 +1,4 @@
-'''SkyScout: fine-tune and benchmark YOLO and D-FINE for small objects in VisDrone drone images.
+'''SkyScout: do transformers beat CNNs on tiny objects? Fine-tunes and benchmarks YOLO and D-FINE on VisDrone.
 
 Terminal usage:
     python skyscout.py status

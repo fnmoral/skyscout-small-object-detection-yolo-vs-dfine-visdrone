@@ -1,6 +1,6 @@
 ### SkyScout
 
-**Fine-Tuning and Benchmarking YOLO and Transformer Detectors for Small-Object Detection in Drone Imagery**
+**Do Transformers Beat CNNs on Tiny Objects? A Fine-Tuning Benchmark on VisDrone**
 
 Francis Neil Moral, TensorFlow II course project, Fanshawe College
 
@@ -22,6 +22,13 @@ flowchart LR
 #### The main question
 
 **Which finds small objects in drone photos better: CNN detectors (YOLO) or a transformer-based detector from the DETR family (D-FINE), and what does each cost in speed and training time?**
+
+Short answer (details in Results):
+
+- Not always: the newest CNN (YOLO26s) beats D-FINE on overall mAP, and both YOLOs beat it with SAHI
+- D-FINE beats the older YOLO11s and is best on small objects without SAHI
+- D-FINE is about 6x slower per image and took about 4x the training time
+- D-FINE had 16 epochs vs. 50 for YOLO, so with longer training the gap may close
 
 - CNN side: YOLO11s (baseline) and YOLO26s (newest YOLO)
 - Transformer side: D-FINE Small (CNN backbone + transformer encoder-decoder)
