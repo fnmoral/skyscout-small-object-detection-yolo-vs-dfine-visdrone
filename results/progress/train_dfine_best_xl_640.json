@@ -1,0 +1,19 @@
+{
+  "started": "2026-12-03 00:12:06",
+  "sessions": 1,
+  "elapsed_s": 53477.6,
+  "step": "train_dfine_best_xl_640",
+  "status": "done",
+  "profile": "local",
+  "gpu": "local GPU",
+  "updated": "2026-12-03 16:53:38",
+  "epoch": 30,
+  "epochs": 30,
+  "loss": 11.011180877685547,
+  "val_loss": 11.011702537536621,
+  "val_map50_95": 0.2332,
+  "peak_mem_gb": 3.08,
+  "cooldown_since": null,
+  "cooldown_s": 6612,
+  "finished": "2026-12-03 16:53:38"
+}

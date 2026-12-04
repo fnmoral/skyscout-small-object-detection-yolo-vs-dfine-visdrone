@@ -25,10 +25,10 @@ flowchart LR
 
 Short answer (details in Results):
 
-- Not always: the newest CNN (YOLO26s) beats D-FINE on overall mAP, and both YOLOs beat it with SAHI
-- D-FINE beats the older YOLO11s and is best on small objects without SAHI
-- D-FINE is about 6x slower per image and took about 4x the training time
-- D-FINE had 16 epochs vs. 50 for YOLO, so with longer training the gap may close
+- Yes, if it is trained long enough: after 46 epochs D-FINE beats both YOLOs on every headline test score (mAP@50-95 18.9 vs 17.5 for YOLO26s, small-object AP 9.8 vs 8.2)
+- After 16 epochs it was still between the two YOLOs, so D-FINE needs more training: it kept improving for about 30 epochs after YOLO had levelled off
+- With tiled inference (SAHI), YOLO26s is still a little ahead (21.0 vs 20.6), because tiling helps YOLO more
+- D-FINE is about 5x slower per image and took about 14x the training time
 
 - CNN side: YOLO11s (baseline) and YOLO26s (newest YOLO)
 - Transformer side: D-FINE Small (CNN backbone + transformer encoder-decoder)
@@ -48,12 +48,12 @@ Smaller questions:
 | Data efficiency | Does the transformer need more training data than the CNNs? |
 | Input size | Does 1024 px beat 640 px? (needs the school server, not done yet) |
 
-Short answer (details in [Results](#results-first-full-run)):
+Short answer (details in [Results](#results)):
 
-- Small objects: D-FINE is best, AP small 8.8 vs 7.5 (YOLO11s) and 8.2 (YOLO26s)
-- Overall: YOLO26s is slightly ahead, mAP@50-95 17.5 vs 17.2 (D-FINE) and 16.6 (YOLO11s)
-- Speed and training: the CNNs are about 6x faster and train much quicker
-- SAHI helps every model on small objects, the YOLOs a bit more
+- Small objects: D-FINE (46 epochs) is best, AP small 9.8 vs 7.5 (YOLO11s) and 8.2 (YOLO26s)
+- Overall: D-FINE is also best, mAP@50-95 18.9 vs 17.5 (YOLO26s) and 16.6 (YOLO11s), but needed 46 epochs (it was at 17.2 after 16)
+- Speed and training: the CNNs are about 5x faster and train much quicker
+- SAHI helps every model on small objects, the YOLOs more, so YOLO26s + SAHI is the most accurate overall
 
 #### The three detectors
 
@@ -263,25 +263,29 @@ flowchart LR
 - Training progress: per-epoch tables in `results/epochs/`, plus val mAP by epoch, training hours (cooldown breaks left out) and estimated training compute (3 x forward FLOPs per training image)
 - FLOPs: 2 x the multiply-adds of all conv and linear layers for one 640 x 640 image (Ultralytics for YOLO, a layer count in one forward pass for D-FINE)
 
-#### Results (first full run)
+#### Results
 
-- All 640 px runs trained on one local GPU with shorter schedules: YOLO 50 epochs, D-FINE setups 6 epochs, then 10 more for the best setup
-- Scores on the 1,610 test-dev images, latency at batch 1 on the same GPU
+- All 640 px runs trained on one local GPU: YOLO 50 epochs, D-FINE setups 6 epochs, then 10 and 30 more for the best setup (46 in total)
+- Each model was trained until its val accuracy levelled off: YOLO before 50 epochs, D-FINE around epoch 40
+- Scores on the 1,610 test-dev images, latency at batch 1, all models re-timed together on the same GPU
 
 | Model | mAP@50 | mAP@50-95 | AP small | Params (M) | GFLOPs | Latency (ms) | Train time (h) |
 |---|---|---|---|---|---|---|---|
-| YOLO11s (baseline) | 28.9 | 16.6 | 7.5 | 9.4 | 21.7 | 21.7 | 1.3 |
-| YOLO26s (newest YOLO) | **30.6** | **17.5** | 8.2 | 10.0 | 22.8 | 24.1 | 1.6 |
-| D-FINE fine-tuned (6 + 10 epochs) | 29.3 | 17.2 | **8.8** | 10.3 | 27.1 | 138.5 | 6.9 |
-| YOLO11s + SAHI | 35.5 | 20.4 | 12.1 | 9.4 | 21.7 | 85.8 | 1.3 |
-| YOLO26s + SAHI | 37.0 | 21.0 | 12.9 | 10.0 | 22.8 | 89.1 | 1.6 |
-| D-FINE + SAHI | 33.3 | 19.4 | 11.5 | 10.3 | 27.1 | 413.9 | 6.9 |
+| YOLO11s (baseline) | 28.9 | 16.6 | 7.5 | 9.4 | 21.7 | 23.8 | 1.3 |
+| YOLO26s (newest YOLO) | 30.6 | 17.5 | 8.2 | 10.0 | 22.8 | 20.6 | 1.6 |
+| D-FINE (6 + 10 epochs) | 29.3 | 17.2 | 8.8 | 10.3 | 27.1 | 112.3 | 6.9 |
+| D-FINE (6 + 10 + 30 epochs) | **32.5** | **18.9** | **9.8** | 10.3 | 27.1 | 111.3 | 21.8 |
+| YOLO11s + SAHI | 35.5 | 20.4 | 12.1 | 9.4 | 21.7 | 95.6 | 1.3 |
+| YOLO26s + SAHI | **37.0** | **21.0** | **12.9** | 10.0 | 22.8 | 72.7 | 1.6 |
+| D-FINE (46 epochs) + SAHI | 35.7 | 20.6 | 12.3 | 10.3 | 27.1 | 307.6 | 21.8 |
 
 - YOLO26s beats the YOLO11s baseline on every score at about the same size and speed
-- D-FINE lands between the two YOLOs on mAP and is best on small objects with only 16 epochs. It is slower because the KerasHub model runs as a plain TensorFlow graph (no TensorRT or fused kernels)
+- D-FINE with 46 epochs is best without SAHI on every headline score and on 9 of 10 classes (truck is the exception). It is slower because the KerasHub model runs as a plain TensorFlow graph (no TensorRT or fused kernels)
+- Longer D-FINE training: val mAP@50-95 18.9 (6 epochs), 21.0 (16), 23.3 (46), levelled off from about epoch 40. YOLO26s reaches 21.8 on val
 - Best D-FINE setup: full fine-tune (val mAP@50-95 18.9, vs. 18.4 layer-wise LR decay, 18.3 frozen)
-- SAHI: AP small +4.6 for both YOLOs, +2.7 for D-FINE, at 3 to 4x the latency
-- Data efficiency: 25%, 50%, 100% of the photos give 10.4, 12.9, 15.5 mAP@50-95 (6 epochs each), so more data still helps
+- SAHI: mAP@50-95 +3.8 / +3.5 / +1.7 and AP small +4.6 / +4.6 / +2.5 (YOLO11s / YOLO26s / D-FINE), at 3 to 4x the latency
+- Data efficiency (test mAP@50-95 with 25%, 50%, 100% of the photos): YOLO11s 13.3, 15.5, 16.6; YOLO26s 14.3, 16.3, 17.5; D-FINE 10.4, 12.9, 15.5 (6 epochs each). YOLO keeps about 80% of its score with a quarter of the data, D-FINE about 67%
+- Not fully equal training: each model uses its own family's standard recipe (YOLO: SGD, strong augmentation; D-FINE: AdamW, flips only, Objects365 + COCO pretraining), one seed per model
 
 ![Main metrics](results/plots/main_metrics.png)
 
@@ -423,7 +427,7 @@ flowchart LR
 #### Try the trained models on Google Colab
 
 - `Demo.ipynb` only runs the demo: no dataset, Drive or training needed
-- It downloads the trained models (YOLO11s, YOLO26s, D-FINE, about 80 MB) from this repo's [release](https://github.com/fnmoral/skyscout-small-object-detection-yolo-vs-dfine-visdrone/releases/tag/models-v1) and checks the SHA-256 in `config.yaml` before unzipping
+- It downloads the trained models (YOLO11s, YOLO26s, D-FINE, about 80 MB) from this repo's [release](https://github.com/fnmoral/skyscout-small-object-detection-yolo-vs-dfine-visdrone/releases/tag/models-v2) and checks the SHA-256 in `config.yaml` before unzipping
 - Running it again loads the newest code (the first cell prints the code version)
 
 ```mermaid

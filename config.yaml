@@ -158,6 +158,6 @@ demo:
   clip_frames: 60
   clip_fps: 2
   # Shared models (python skyscout.py pack), used by fetch_models() when models/ is empty
-  pack_models: [yolo11s_640, yolo26s_640, dfine_best_long_640]
-  models_url: https://github.com/fnmoral/skyscout-small-object-detection-yolo-vs-dfine-visdrone/releases/download/models-v1/skyscout_models.zip
-  models_sha256: dfb347ce06074d6f55a812b0dd9230ef1dd28900cdefb9390f84c5de268021a2   # zip is only unpacked if it matches
+  pack_models: [yolo11s_640, yolo26s_640, dfine_best_xl_640]
+  models_url: https://github.com/fnmoral/skyscout-small-object-detection-yolo-vs-dfine-visdrone/releases/download/models-v2/skyscout_models.zip
+  models_sha256: f5cd1e560ff1f60d1b7504d1c72761080494d645ba53932fc6b392a060f0ece7   # zip is only unpacked if it matches

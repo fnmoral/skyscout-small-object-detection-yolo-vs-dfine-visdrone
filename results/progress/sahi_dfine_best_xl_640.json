@@ -1,0 +1,11 @@
+{
+  "started": "2026-12-03 17:15:00",
+  "sessions": 1,
+  "elapsed_s": 762.1,
+  "step": "sahi_dfine_best_xl_640",
+  "status": "done",
+  "profile": "local",
+  "gpu": "local GPU",
+  "updated": "2026-12-03 17:27:42",
+  "finished": "2026-12-03 17:27:42"
+}

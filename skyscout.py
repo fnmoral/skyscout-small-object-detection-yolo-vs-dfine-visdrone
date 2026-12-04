@@ -1096,7 +1096,7 @@ def _dfine_prepare(name):
     if init:
         src = source if init == 'best' else init
         if not model_path(src).exists():
-            # e.g. a fresh Colab copy: the shared release zip holds the long D-FINE run
+            # e.g. a fresh Colab copy: the shared release zip holds only the final D-FINE run
             fetch_models()
         if not model_path(src).exists():
             raise FileNotFoundError(f'{name} starts from {rel(model_path(src))}. Recommended: train {src} first or copy it into models/')
@@ -2713,7 +2713,7 @@ def demo_label(name):
 
 
 def demo_mains(choices):
-    '''Main models available here, each falling back along its warm-start chain (the shared zip has the long D-FINE run).'''
+    '''Main models available here, each falling back along its warm-start chain (the shared zip has only the final D-FINE run).'''
     out = []
     for key in CFG['report']['main_models']:
         key = resolve_name(key)

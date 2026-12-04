@@ -1,0 +1,11 @@
+{
+  "started": "2026-12-03 05:14:10",
+  "sessions": 1,
+  "elapsed_s": 193.0,
+  "step": "eval_yolo11s_25_test",
+  "status": "done",
+  "profile": "colab",
+  "gpu": "Tesla T4",
+  "updated": "2026-12-03 05:17:23",
+  "finished": "2026-12-03 05:17:23"
+}

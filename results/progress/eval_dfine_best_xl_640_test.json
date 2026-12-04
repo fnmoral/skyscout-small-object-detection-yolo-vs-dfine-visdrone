@@ -1,0 +1,11 @@
+{
+  "started": "2026-12-03 17:08:36",
+  "sessions": 1,
+  "elapsed_s": 279.0,
+  "step": "eval_dfine_best_xl_640_test",
+  "status": "done",
+  "profile": "local",
+  "gpu": "local GPU",
+  "updated": "2026-12-03 17:13:15",
+  "finished": "2026-12-03 17:13:15"
+}

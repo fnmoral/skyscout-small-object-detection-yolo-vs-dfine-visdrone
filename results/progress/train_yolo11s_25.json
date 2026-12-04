@@ -1,0 +1,15 @@
+{
+  "started": "2026-12-03 04:39:16",
+  "sessions": 1,
+  "elapsed_s": 2024.1,
+  "step": "train_yolo11s_25",
+  "status": "done",
+  "profile": "colab",
+  "gpu": "Tesla T4",
+  "updated": "2026-12-03 05:13:00",
+  "epoch": 50,
+  "epochs": 50,
+  "peak_mem_gb": 6.24,
+  "val_map50_95": 0.1877,
+  "finished": "2026-12-03 05:13:00"
+}

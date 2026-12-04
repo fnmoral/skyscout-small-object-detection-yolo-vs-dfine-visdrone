@@ -2,133 +2,205 @@
   "yolo11s_640": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:20:47",
+    "measured": "2026-12-03 19:10:15",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 2.522220759991569,
-      "inference": 11.290688994992024,
-      "postprocess": 2.407960784991019,
-      "total": 21.71141200999614
+      "preprocess": 2.0998659099996075,
+      "inference": 13.76788637998743,
+      "postprocess": 2.443207070018616,
+      "total": 23.784784500030582
     }
   },
   "yolo11s_640+sahi": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:21:06",
+    "measured": "2026-12-03 19:10:36",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 8.891718045000516,
-      "inference": 47.080748064994395,
-      "postprocess": 12.804092270004048,
-      "total": 85.84383937499639
+      "preprocess": 10.169799900018006,
+      "inference": 48.17708332501297,
+      "postprocess": 16.941739269923346,
+      "total": 95.59970292998969
     }
   },
   "yolo26s_640": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:21:12",
+    "measured": "2026-12-03 19:10:41",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 2.7329701349992774,
-      "inference": 13.372981290002599,
-      "postprocess": 2.342022455006827,
-      "total": 24.140266180002072
+      "preprocess": 1.7281944899968948,
+      "inference": 11.841524675014625,
+      "postprocess": 1.8376704750062345,
+      "total": 20.616288194992194
     }
   },
   "yolo26s_640+sahi": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:21:32",
+    "measured": "2026-12-03 19:10:57",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 9.768954214987389,
-      "inference": 48.120381264984644,
-      "postprocess": 13.224259454991625,
-      "total": 89.06782929001223
+      "preprocess": 5.741356255020946,
+      "inference": 40.40136976997019,
+      "postprocess": 11.12085642007969,
+      "total": 72.67509163998056
     }
   },
   "dfine_frozen_640": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:22:33",
+    "measured": "2026-12-03 19:11:49",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 3.8774627999907807,
-      "inference": 130.7797768750072,
-      "postprocess": 0.3604526799915675,
-      "total": 135.0512816000014
+      "preprocess": 2.6963001100330075,
+      "inference": 111.16846314002487,
+      "postprocess": 0.24049800497323304,
+      "total": 114.12367385506059
     }
   },
   "dfine_full_640": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:23:19",
+    "measured": "2026-12-03 19:12:33",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 4.316137569993543,
-      "inference": 132.35397120000698,
-      "postprocess": 0.3560353749958267,
-      "total": 137.06014166499585
+      "preprocess": 2.4465489249405437,
+      "inference": 108.17079424504755,
+      "postprocess": 0.23256378498444974,
+      "total": 110.86673822500416
     }
   },
   "dfine_llrd_640": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:24:05",
+    "measured": "2026-12-03 19:13:09",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 4.194694924989335,
-      "inference": 133.560532875008,
-      "postprocess": 0.3468746449993887,
-      "total": 138.13327031501444
+      "preprocess": 2.464910009994128,
+      "inference": 108.20513389501684,
+      "postprocess": 0.2304580749841989,
+      "total": 110.91721802999928
     }
   },
   "dfine_best_50": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:28:02",
+    "measured": "2026-12-03 19:17:55",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 4.205295065003156,
-      "inference": 132.9912833999947,
-      "postprocess": 0.32851062000077036,
-      "total": 137.55725232000032
+      "preprocess": 2.5241046250084764,
+      "inference": 110.36508387496269,
+      "postprocess": 0.2364621500555586,
+      "total": 113.15036157998748
     }
   },
   "dfine_best_25": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:27:16",
+    "measured": "2026-12-03 19:17:18",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 4.321403749997899,
-      "inference": 134.19004416999655,
-      "postprocess": 0.37550654499682423,
-      "total": 138.92009431999895
+      "preprocess": 2.493582454976604,
+      "inference": 107.64923425003872,
+      "postprocess": 0.23335105497153563,
+      "total": 110.39295401999425
     }
   },
   "dfine_best_long_640": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:24:52",
+    "measured": "2026-12-03 19:13:45",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 4.271587609997596,
-      "inference": 133.7866593550018,
-      "postprocess": 0.364314554997236,
-      "total": 138.4564829200042
+      "preprocess": 2.5093204900485944,
+      "inference": 109.50676554498386,
+      "postprocess": 0.2273927399483,
+      "total": 112.25981495498218
     }
   },
   "dfine_best_long_640+sahi": {
     "gpu": "local GPU",
     "profile": "local",
-    "measured": "2026-11-22 00:26:29",
+    "measured": "2026-12-03 19:14:58",
     "n_images": 200,
     "latency_ms": {
-      "preprocess": 34.968379735021244,
-      "inference": 373.6280586899909,
-      "postprocess": 4.275407065003947,
-      "total": 413.9397835650096
+      "preprocess": 22.65845682496547,
+      "inference": 285.5638624049834,
+      "postprocess": 3.419262720030929,
+      "total": 312.7128886399669
+    }
+  },
+  "dfine_best_xl_640": {
+    "gpu": "local GPU",
+    "profile": "local",
+    "measured": "2026-12-03 19:15:34",
+    "n_images": 200,
+    "latency_ms": {
+      "preprocess": 2.439471935012989,
+      "inference": 108.63217516498935,
+      "postprocess": 0.22531753499606566,
+      "total": 111.31355499001529
+    }
+  },
+  "dfine_best_xl_640+sahi": {
+    "gpu": "local GPU",
+    "profile": "local",
+    "measured": "2026-12-03 19:16:43",
+    "n_images": 200,
+    "latency_ms": {
+      "preprocess": 22.517642334969423,
+      "inference": 280.65818316003515,
+      "postprocess": 3.407361289923756,
+      "total": 307.60006977997364
+    }
+  },
+  "yolo11s_25": {
+    "gpu": "local GPU",
+    "profile": "local",
+    "measured": "2026-12-03 19:18:01",
+    "n_images": 200,
+    "latency_ms": {
+      "preprocess": 1.4424554500101294,
+      "inference": 9.453361389987549,
+      "postprocess": 1.6543468150121043,
+      "total": 17.334018159990592
+    }
+  },
+  "yolo11s_50": {
+    "gpu": "local GPU",
+    "profile": "local",
+    "measured": "2026-12-03 19:18:07",
+    "n_images": 200,
+    "latency_ms": {
+      "preprocess": 2.286268954985644,
+      "inference": 12.792014179972284,
+      "postprocess": 2.4720888650244888,
+      "total": 23.217073749997326
+    }
+  },
+  "yolo26s_25": {
+    "gpu": "local GPU",
+    "profile": "local",
+    "measured": "2026-12-03 19:18:13",
+    "n_images": 200,
+    "latency_ms": {
+      "preprocess": 2.2059902199680437,
+      "inference": 13.057227649978813,
+      "postprocess": 2.059248124987789,
+      "total": 22.51062042000285
+    }
+  },
+  "yolo26s_50": {
+    "gpu": "local GPU",
+    "profile": "local",
+    "measured": "2026-12-03 19:18:21",
+    "n_images": 200,
+    "latency_ms": {
+      "preprocess": 1.6336835000038263,
+      "inference": 11.346344945004603,
+      "postprocess": 1.708099180004865,
+      "total": 19.629940104969137
     }
   }
 }
