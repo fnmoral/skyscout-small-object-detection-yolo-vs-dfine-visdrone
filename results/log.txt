@@ -178,3 +178,4 @@
 [2026-12-03 17:27:42] [local] sahi_dfine_best_xl_640: done after 12.7 min
 [2026-12-03 17:30:32] [local] latency table: 17 entries in results/latency.json
 [2026-12-03 19:18:22] [local] latency table: 17 entries in results/latency.json
+[2026-12-05 12:10:35] [local] latency table: 17 entries in results/latency.json
