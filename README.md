@@ -46,7 +46,7 @@ Smaller questions:
 | D-FINE fine-tuning setups | Freeze the backbone, train everything, or train everything with smaller learning rates for early layers? |
 | SAHI tiling | Do tiles help both kinds of model find small objects? |
 | Data efficiency | Does the transformer need more training data than the CNNs? |
-| Input size | Does 1024 px beat 640 px? (needs the school server, not done yet) |
+| Input size | Does 1024 px beat 640 px? Future work: not run (no server access, too long on the local GPU and Colab). Tiling (SAHI) was used as the small-object technique instead |
 
 Short answer (details in [Results](#results)):
 
@@ -227,7 +227,7 @@ flowchart LR
     F --> E2[2. YOLO26s]
     F --> E3[3. D-FINE setups<br/>frozen / full / layer-wise lr]
     E3 --> B[Best D-FINE setup]
-    B --> E4[4. Input size 640 vs 1024]
+    B --> E4[4. Input size 640 vs 1024<br/>future work]
     B --> L[Longer D-FINE run<br/>6 + 10 + 30 epochs]
     E1 & E2 & B --> E6[6. Train on 25% / 50% / 100% of data]
     E1 & E2 & L --> E5[5. SAHI tiles]
@@ -237,7 +237,7 @@ flowchart LR
 1. **Baseline:** YOLO11s at 640 px
 2. **Newest YOLO:** YOLO26s at 640 px
 3. **D-FINE setups:** frozen backbone, full fine-tune, full fine-tune with layer-wise learning rate decay. The best is trained longer (10 more epochs, then 30 more, because YOLO had levelled off at 50 epochs but D-FINE was still improving)
-4. **Bigger input:** 640 vs 1024 px. Keeps tiny objects bigger, costs more time
+4. **Bigger input:** 640 vs 1024 px. Keeps tiny objects bigger, costs more time. Future work: set up in config.yaml (`run_on: [server]`) but not run
 5. **SAHI:** detect on overlapping tiles, then join the results, like a magnifying glass on each part of the photo
 6. **Data efficiency:** all three models on a quarter or half of the training photos (the same random photos for each), with the same epochs as their full-data run
 
@@ -355,7 +355,7 @@ Recommended: if the repo is private, upload the project folder to Drive as `MyDr
 pip install -r requirements.txt
 python skyscout.py status          # what is done and what is next
 python skyscout.py all             # run everything this machine is allowed to run
-python skyscout.py run yolo11s_1024
+python skyscout.py run yolo11s_1024   # future work: 1024 px runs are set up for the server profile
 python skyscout.py time dfine_full_640
 python skyscout.py eval yolo26s_640 --split test --sahi
 python skyscout.py latency         # time every saved model again on this GPU
